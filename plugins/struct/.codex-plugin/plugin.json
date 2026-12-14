@@ -1,0 +1,41 @@
+{
+  "name": "struct",
+  "version": "0.5.0",
+  "description": "Set up Struct, investigate incidents and add live events, metrics and spans with Observations.",
+  "author": {
+    "name": "VillageAI Inc.",
+    "url": "https://struct.ai"
+  },
+  "homepage": "https://docs.struct.ai/observability/observations/overview",
+  "repository": "https://github.com/struct-dot-ai/agent-skills",
+  "license": "MIT",
+  "keywords": [
+    "observability",
+    "monitoring",
+    "telemetry",
+    "observations",
+    "incidents"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "developerName": "VillageAI Inc.",
+    "displayName": "Struct Observability",
+    "shortDescription": "Add live telemetry with Struct",
+    "longDescription": "Investigate incidents, estimate event volume and fill gaps in monitoring with Struct Observations. Set up a workspace, check SDK support and verify new signals on running Python and Node.js services.",
+    "category": "Developer Tools",
+    "websiteURL": "https://github.com/struct-dot-ai/agent-skills",
+    "supportURL": "https://docs.struct.ai/help/troubleshooting",
+    "privacyPolicyURL": "https://struct.ai/privacy-policy",
+    "termsOfServiceURL": "https://struct.ai/terms-of-use",
+    "logo": "./assets/icon.png",
+    "logoDark": "./assets/icon-dark.png",
+    "composerIcon": "./assets/icon.png",
+    "composerIconDark": "./assets/icon-dark.png",
+    "defaultPrompt": [
+      "Check whether we can measure checkout latency without deploying. Keep this read-only.",
+      "Help me set up Struct for a test service and verify that telemetry arrives.",
+      "Plan monitoring for this pull request before rollout. Show me the proposed signals."
+    ]
+  }
+}

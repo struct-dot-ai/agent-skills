@@ -1,0 +1,16 @@
+{
+  "name": "struct-marketplace",
+  "owner": {
+    "name": "Struct"
+  },
+  "metadata": {
+    "description": "Set up Struct, investigate incidents and add live events, metrics and spans with Observations."
+  },
+  "plugins": [
+    {
+      "name": "struct",
+      "source": "./plugins/struct",
+      "description": "Set up Struct, investigate incidents and add live events, metrics and spans with Observations."
+    }
+  ]
+}

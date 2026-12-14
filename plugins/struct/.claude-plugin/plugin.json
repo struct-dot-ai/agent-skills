@@ -1,0 +1,21 @@
+{
+  "name": "struct",
+  "version": "0.5.0",
+  "description": "Set up Struct, investigate incidents and add live events, metrics and spans with Observations.",
+  "author": {
+    "name": "VillageAI Inc.",
+    "url": "https://struct.ai"
+  },
+  "homepage": "https://docs.struct.ai/observability/observations/overview",
+  "repository": "https://github.com/struct-dot-ai/agent-skills",
+  "license": "MIT",
+  "keywords": [
+    "observability",
+    "monitoring",
+    "telemetry",
+    "observations",
+    "incidents"
+  ],
+  "icon": "./assets/icon.png",
+  "privacyPolicyUrl": "https://struct.ai/privacy-policy"
+}
