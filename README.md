@@ -48,6 +48,6 @@ Use [Observability plans](https://app.struct.ai/settings?tab=plan&change=observa
 
 ## Report friction
 
-The skill prompts agents to flag unexpected behavior, confusing instructions and extra setup steps even when they find a workaround. With permission to share a report, the agent can use the hosted `feedback_submit` MCP tool or `struct feedback` when available. Check the tool list or `struct feedback --help`. The CLI supports an offline preview with `--dry-run --json` and includes environment metadata. Keep credentials, customer data and private code out of reports.
+The skill prompts agents to flag unexpected behavior, confusing instructions and extra setup steps even when they find a workaround. With permission to share a report, the agent can use the hosted `feedback_submit` MCP tool or `struct feedback` when available. Check the tool list or `struct feedback --help`. If help lists `--dry-run`, preview the report offline with `--dry-run --json` and check the included environment metadata. On older versions without preview support, keep the draft local. Keep credentials, customer data and private code out of reports.
 
 Without permission or an available tool, the agent can leave a sanitized draft and continue working. You can also use [Struct Help](https://struct.ai/help).
