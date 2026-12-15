@@ -11,7 +11,7 @@ runs at startup, before any script. Run it with the application's own interprete
 
 ```bash
 curl -fsSLo struct-python-check.py https://raw.githubusercontent.com/struct-dot-ai/agent-skills/main/python/v1/struct-python-check.py
-echo "33d5f159d201d64e1768195c19c5dd927f411e29b40d5a1675150a0dbdf11ead  struct-python-check.py" | sha256sum -c - && OTEL_PYTHON_DISTRO=none OTEL_PYTHON_CONFIGURATOR=none uv run python struct-python-check.py
+echo "610ec6c42956f251224d372796e3d56479ac16fe8b5ef0214751f22f03a7b02c  struct-python-check.py" | sha256sum -c - && OTEL_PYTHON_DISTRO=none OTEL_PYTHON_CONFIGURATOR=none uv run python struct-python-check.py
 ```
 
 On macOS, use `shasum -a 256 -c -` in place of `sha256sum -c -`. Instead of `uv run python`, use the interpreter the application runs with: `poetry run python`, `.venv/bin/python`, or `python` inside the container. Because of `&&`, the checker runs only if the checksum matches. The two `OTEL_PYTHON_*=none` settings keep OpenTelemetry's `auto_instrumentation` hook from starting an SDK, whether Python loads it through `PYTHONPATH` (as the OpenTelemetry Operator sets it) or through a startup hook installed in site-packages. Python runs startup hooks before any script.

@@ -24,7 +24,7 @@ import sysconfig
 import tempfile
 import threading
 from importlib import metadata
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, NoReturn, Optional, Tuple
 
 _HOOK_DIR = "opentelemetry/instrumentation/auto_instrumentation"
 _RESTARTED = "STRUCT_PYTHON_CHECK_SKIPPED_STARTUP_HOOK"
@@ -53,6 +53,9 @@ def _skip_startup_hook() -> None:
         if not _is_hook_dir(entry))
     inert = environ.get("OTEL_PYTHON_DISTRO") == "none" and environ.get("OTEL_PYTHON_CONFIGURATOR") == "none"
     environ[_RESTARTED] = "inert" if inert else "ran"
+    # A site-packages .pth can put the hook back on the path; these keep it inert after the restart.
+    environ["OTEL_PYTHON_DISTRO"] = "none"
+    environ["OTEL_PYTHON_CONFIGURATOR"] = "none"
     argv = list(getattr(sys, "orig_argv", None) or [sys.executable] + sys.argv)
     os.execve(sys.executable, [sys.executable] + argv[1:], environ)
 
@@ -205,10 +208,12 @@ def _clause(version: str, mine: Parsed, op: str, bound: str) -> Optional[bool]:
     if op == "===":
         return version.strip().lower() == bound.lower()
     if bound.endswith(".*"):
-        if op not in ("==", "!=") or not re.match(r"^\d+(\.\d+)*$", bound[:-2]):
+        wildcard = re.match(r"^(?:(\d+)!)?(\d+(?:\.\d+)*)$", bound[:-2])
+        if op not in ("==", "!=") or wildcard is None:
             return None
-        prefix = tuple(int(part) for part in bound[:-2].split("."))
-        return (mine[5] == 0 and _padded(mine[0], len(prefix)) == prefix) == (op == "==")
+        prefix = tuple(int(part) for part in wildcard.group(2).split("."))
+        epoch = int(wildcard.group(1) or 0)
+        return (mine[5] == epoch and _padded(mine[0], len(prefix)) == prefix) == (op == "==")
     theirs = parse_version(bound)
     if theirs is None or (theirs[4] is not None and op not in ("==", "!=")):
         return None
@@ -502,7 +507,11 @@ def collect(run_probe: bool = True, environ: Optional[Dict[str, str]] = None,
         raw_otel = _requires(name, errors)
         parsed_otel = None if raw_otel is None else [p for p in map(parse_requirement, raw_otel) if p]
         otel_requires[name] = None if parsed_otel is None else ["%s%s" % p for p in parsed_otel]
-        pending += [p[0] for p in parsed_otel or [] if p[0].startswith("opentelemetry-")]
+        for required, _ in parsed_otel or []:
+            if required not in packages and required not in dependencies:
+                dependencies[required] = _installed(required, errors)
+            if required.startswith("opentelemetry-"):
+                pending.append(required)
     return {
         "python": {
             "implementation": sys.implementation.name,
@@ -947,7 +956,13 @@ def _redacted(value: Any) -> Any:
     if isinstance(value, str):
         return _SECRET.sub("<redacted>", _PATH.sub("<path>", " ".join(value.split())))
     if isinstance(value, dict):
-        return {key: _redacted(item) for key, item in value.items()}
+        redacted: Dict[Any, Any] = {}
+        for key, item in value.items():
+            name = _redacted(key)
+            while name in redacted:
+                name += "'"
+            redacted[name] = _redacted(item)
+        return redacted
     if isinstance(value, list):
         return [_redacted(item) for item in value]
     return value
@@ -1012,8 +1027,13 @@ def text(result: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> "NoReturn":
+        super().error(clean(message))
+
+
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog="struct-python-check.py",
         description="Check this Python environment for Struct SDK, native runtime and OpenTelemetry mismatches.",
     )
