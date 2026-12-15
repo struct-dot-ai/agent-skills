@@ -99,10 +99,25 @@ try:
 except BaseException as e:
     out["capture"] = {"error": "%s: %s" % (type(e).__name__, e)}
 try:
-    import struct_sdk  # noqa: F401
+    import struct_sdk
     out["sdk_import"] = {"ok": True}
 except BaseException as e:
     out["sdk_import"] = {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+else:
+    # Whether struct_sdk came from the installed distribution; only the answer is reported, no path.
+    try:
+        import os
+        from importlib import metadata
+        dist = metadata.distribution("struct-sdk")
+        init = [f for f in dist.files or () if str(f).replace("\\", "/") == "struct_sdk/__init__.py"]
+        loaded = getattr(struct_sdk, "__file__", None)
+        if not init or not loaded:
+            out["sdk_origin"] = "unknown"
+        else:
+            same = os.path.realpath(str(dist.locate_file(init[0]))) == os.path.realpath(loaded)
+            out["sdk_origin"] = "installed" if same else "other"
+    except BaseException:
+        out["sdk_origin"] = "unknown"
 sys.stdout.write("\nSTRUCT-PYTHON-CHECK:" + json.dumps(out) + "\n")
 sys.stdout.flush()
 '''
@@ -353,7 +368,9 @@ def _import_finders() -> List[str]:
         if module in ("builtins", "_frozen_importlib", "_frozen_importlib_external", "importlib.machinery",
                       "_distutils_hack", "_virtualenv", "zipimport", "six"):
             continue
-        found.append(clean("%s.%s" % (module, getattr(kind, "__qualname__", kind.__name__)), 100))
+        name = clean("%s.%s" % (module, getattr(kind, "__qualname__", kind.__name__)), 100)
+        if name not in found:
+            found.append(name)
     return found
 
 
@@ -408,7 +425,8 @@ def probe(paths: Optional[List[str]] = None) -> Dict[str, Any]:
 
     `-I -S` keeps the child's startup from reading `PYTHONPATH`, the user's site or any site
     directory's `.pth` files and `sitecustomize`, so no startup hook runs; the child then imports
-    with `paths`. Only the last part of its output is kept, in memory, and nothing is written to disk.
+    with `paths`. Only the last part of its output is kept, in memory; captured output isn't written to
+    disk (the imports themselves may write `__pycache__` files, as any import does).
     """
     try:
         with tempfile.TemporaryDirectory() as cwd:
@@ -487,7 +505,9 @@ def collect(run_probe: bool = True, environ: Optional[Dict[str, str]] = None,
         "dependencies": dependencies,
         "import_finders": _import_finders(),
         "native_wheel_tags": _wheel_tags("struct-sdk-native"),
-        "probe": probe() if run_probe else {"ran": False, "error": "skipped (--metadata-only)"},
+        "probe": {"ran": False, "error": "skipped (--metadata-only)"} if not run_probe else (
+            {"ran": False, "error": "skipped on Windows, where Observations aren't supported"}
+            if sys.platform == "win32" else probe()),
         "key": _key_kind(environ),
         "service": _service(environ),
         "observations_env": _observations_switch(environ),
@@ -638,6 +658,18 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
             "Run 'python -c \"import struct_sdk, struct_sdk_native; print(struct_sdk_native.capability_report())\"' "
             "with the service's interpreter and report its output with this checker's --json output to Struct.",
         )
+    origin = probe_facts.get("sdk_origin")
+    if sdk_import.get("ok") is True and origin == "other":
+        return _result(
+            "import_incompatible", "likely", "struct_sdk is not the installed struct-sdk %s" % sdk,
+            "import struct_sdk loads a copy other than the installed struct-sdk distribution: a local "
+            "struct_sdk module or another checkout earlier on the import path shadows it.",
+            "Find the copy with 'python -c \"import struct_sdk; print(struct_sdk.__file__)\"' using the "
+            "service's interpreter, remove or rename it (or drop its directory from PYTHONPATH), then run "
+            "this checker again.",
+        )
+    if sdk_import.get("ok") is True and origin != "installed":
+        unchecked.append("where struct_sdk was imported from")
     if import_error:
         return _result(
             "import_incompatible", "confirmed", import_error,
@@ -724,6 +756,15 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
 
     # 3. Codes reported by Struct for a running process.
     key = facts.get("key")
+    unknown_sdk = version_key(sdk) is None
+    if unknown_sdk and reported in ("client_not_approved", "invalid_plan"):
+        return _result(
+            "undetermined", "possible", "%s; struct-sdk version %s" % (reported, sdk),
+            "The installed struct-sdk reports version %s, which isn't a valid version, so the checker can't "
+            "tell whether it is current. Struct refuses a client version it can't read." % sdk,
+            "Reinstall struct-sdk from the package index with your dependency manager (%s), restart the "
+            "service, and run this checker again." % upgrade_command(facts.get("manager") or "pip"),
+        )
     if reported == "client_not_approved":
         return _result(
             "permission_denied", "confirmed", reported,
