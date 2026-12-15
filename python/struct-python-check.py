@@ -22,6 +22,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+import threading
 from importlib import metadata
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -118,27 +119,33 @@ def clean(text: str, limit: int = 300) -> str:
 # --- Versions -------------------------------------------------------------------------------
 
 _VERSION = re.compile(
-    r"^v?(\d+(?:\.\d+)*)(?:[-_.]?(a|b|rc|alpha|beta|c)[-_.]?(\d*))?"
-    r"(?:[-_.]?(?:post|rev|r)[-_.]?(\d*))?(?:[-_.]?dev[-_.]?(\d*))?(?:\+([a-z0-9.]+))?$",
+    r"^v?(?:(\d+)!)?(\d+(?:\.\d+)*)(?:[-_.]?(a|b|rc|alpha|beta|c)[-_.]?(\d*))?"
+    r"(?:[-_.]?(?:post|rev|r)[-_.]?(\d*))?(?:[-_.]?dev[-_.]?(\d*))?(?:\+([a-z0-9]+(?:[-_.][a-z0-9]+)*))?$",
     re.IGNORECASE,
 )
 _PRE = {"a": 0, "alpha": 0, "b": 1, "beta": 1, "c": 2, "rc": 2}
 
-# (release, pre-release, post-release, dev-release, local label) of one PEP 440 version.
-Parsed = Tuple[Tuple[int, ...], Optional[Tuple[int, int]], Optional[int], Optional[int], Optional[str]]
+# (release, pre-release, post-release, dev-release, local label, epoch) of one PEP 440 version.
+Parsed = Tuple[Tuple[int, ...], Optional[Tuple[int, int]], Optional[int], Optional[int], Optional[str], int]
+
+
+def _local(label: str) -> str:
+    """A local label with PEP 440's normalization: lowercase, `.` separators, numbers without zeros."""
+    return ".".join(str(int(part)) if part.isdigit() else part for part in re.split(r"[-_.]", label.lower()))
 
 
 def parse_version(text: Optional[str]) -> Optional[Parsed]:
     match = _VERSION.match((text or "").strip())
     if match is None:
         return None
-    release, pre, pre_n, post, dev, local = match.groups()
+    epoch, release, pre, pre_n, post, dev, local = match.groups()
     return (
         tuple(int(part) for part in release.split(".")),
         None if pre is None else (_PRE[pre.lower()], int(pre_n or 0)),
         None if post is None else int(post or 0),
         None if dev is None else int(dev or 0),
-        None if local is None else local.lower(),
+        None if local is None else _local(local),
+        int(epoch or 0),
     )
 
 
@@ -154,14 +161,14 @@ def _padded(release: Tuple[int, ...], length: int) -> Tuple[int, ...]:
 
 
 def _key(parsed: Parsed) -> Tuple[Any, ...]:
-    release, pre, post, dev, _ = parsed
+    release, pre, post, dev, _, epoch = parsed
     if pre is not None:
         pre_key: Tuple[int, int] = pre
     elif dev is not None and post is None:
         pre_key = (-1, 0)
     else:
         pre_key = (3, 0)
-    return (_trimmed(release), pre_key, -1 if post is None else post, float("inf") if dev is None else dev)
+    return (epoch, _trimmed(release), pre_key, -1 if post is None else post, float("inf") if dev is None else dev)
 
 
 def version_key(text: Optional[str]) -> Optional[Tuple[Any, ...]]:
@@ -182,7 +189,7 @@ def _clause(version: str, mine: Parsed, op: str, bound: str) -> Optional[bool]:
         if op not in ("==", "!=") or not re.match(r"^\d+(\.\d+)*$", bound[:-2]):
             return None
         prefix = tuple(int(part) for part in bound[:-2].split("."))
-        return (_padded(mine[0], len(prefix)) == prefix) == (op == "==")
+        return (mine[5] == 0 and _padded(mine[0], len(prefix)) == prefix) == (op == "==")
     theirs = parse_version(bound)
     if theirs is None or (theirs[4] is not None and op not in ("==", "!=")):
         return None
@@ -190,20 +197,20 @@ def _clause(version: str, mine: Parsed, op: str, bound: str) -> Optional[bool]:
         equal = _key(mine) == _key(theirs) and (theirs[4] is None or mine[4] == theirs[4])
         return equal == (op == "==")
     a, b = _key(mine), _key(theirs)
-    same_release = _trimmed(mine[0]) == _trimmed(theirs[0])
+    same_release = (mine[5], _trimmed(mine[0])) == (theirs[5], _trimmed(theirs[0]))
     if op == "~=":
         if len(theirs[0]) < 2:
             return None
         prefix = theirs[0][:-1]
-        return a >= b and _padded(mine[0], len(prefix)) == prefix
+        return a >= b and mine[5] == theirs[5] and _padded(mine[0], len(prefix)) == prefix
     if op == "<":
         # A pre-release of the bound itself is excluded unless the bound is a pre-release.
         excluded = same_release and theirs[1] is None and theirs[3] is None and (
             mine[1] is not None or mine[3] is not None)
         return a < b and not excluded
     if op == ">":
-        # A post-release of the bound itself is excluded unless the bound is a post-release.
-        excluded = same_release and theirs[2] is None and mine[2] is not None and mine[1] == theirs[1]
+        # A post-release or local build of the bound's release is excluded unless the bound is a post-release.
+        excluded = same_release and ((theirs[2] is None and mine[2] is not None) or mine[4] is not None)
         return a > b and not excluded
     return {"<=": a <= b, ">=": a >= b}[op]
 
@@ -264,11 +271,15 @@ def _wheel_tags(name: str) -> List[str]:
     return [line.split(":", 1)[1].strip() for line in text.splitlines() if line.startswith("Tag:")]
 
 
-def _requires(name: str) -> List[str]:
+def _requires(name: str, errors: List[str]) -> Optional[List[str]]:
+    """The distribution's Requires-Dist; None when it can't be read, which is recorded as an error."""
     try:
         return list(metadata.requires(name) or [])
-    except Exception:
+    except metadata.PackageNotFoundError:
         return []
+    except Exception as error:
+        errors.append(clean("%s requirements: %s: %s" % (name, type(error).__name__, error)))
+        return None
 
 
 def _libc() -> Optional[str]:
@@ -298,12 +309,20 @@ def _service(environ: Dict[str, str]) -> Dict[str, Optional[str]]:
         name, sep, value = item.partition("=")
         if sep:
             attributes[name.strip()] = value.strip()
+    name = environ.get("OTEL_SERVICE_NAME") or attributes.get("service.name")
+    environment = attributes.get("deployment.environment.name") or attributes.get("deployment.environment")
     return {
-        "name": environ.get("OTEL_SERVICE_NAME") or attributes.get("service.name") or None,
-        "environment": attributes.get("deployment.environment.name")
-        or attributes.get("deployment.environment")
-        or None,
+        "name": clean(name, 100) if name else None,
+        "environment": clean(environment, 100) if environment else None,
     }
+
+
+def _observations_switch(environ: Dict[str, str]) -> Optional[str]:
+    """STRUCT_OBSERVATIONS as the SDK reads it: "off" for off, false or 0, "on" for any other value."""
+    value = environ.get("STRUCT_OBSERVATIONS")
+    if value is None:
+        return None
+    return "off" if value.strip().lower() in ("off", "false", "0") else "on"
 
 
 def _manager(directory: str) -> str:
@@ -332,33 +351,49 @@ def search_path() -> List[str]:
     return paths
 
 
-def _tail(path: str) -> str:
-    with open(path, "rb") as stream:
-        stream.seek(0, os.SEEK_END)
-        stream.seek(max(0, stream.tell() - PROBE_OUTPUT_TAIL_BYTES))
-        return stream.read().decode("utf-8", "replace")
+class _Tail(threading.Thread):
+    """Reads a stream to its end, keeping only its last PROBE_OUTPUT_TAIL_BYTES in memory."""
+
+    def __init__(self, stream: Any) -> None:
+        super().__init__(daemon=True)
+        self.stream, self.kept = stream, b""
+
+    def run(self) -> None:
+        for chunk in iter(lambda: self.stream.read1(65536), b""):
+            self.kept = (self.kept + chunk)[-PROBE_OUTPUT_TAIL_BYTES:]
+
+    def text(self) -> str:
+        self.join(5)
+        return self.kept.decode("utf-8", "replace")
 
 
 def probe(paths: Optional[List[str]] = None) -> Dict[str, Any]:
     """Import the SDK and read the native capability report in an isolated child process.
 
-    `-I` keeps the child's startup from reading `PYTHONPATH` or the user's site, so no startup
-    hook runs; the child then imports with `paths`. Its output goes to files, and only their ends
-    are read back.
+    `-I -S` keeps the child's startup from reading `PYTHONPATH`, the user's site or any site
+    directory's `.pth` files and `sitecustomize`, so no startup hook runs; the child then imports
+    with `paths`. Only the last part of its output is kept, in memory, and nothing is written to disk.
     """
     try:
         with tempfile.TemporaryDirectory() as cwd:
-            out_path, err_path = os.path.join(cwd, "out"), os.path.join(cwd, "err")
-            with open(out_path, "wb") as out, open(err_path, "wb") as err:
-                try:
-                    code = subprocess.run(
-                        [sys.executable, "-I", "-c", _PROBE, json.dumps(search_path() if paths is None else paths)],
-                        cwd=cwd, stdout=out, stderr=err, stdin=subprocess.DEVNULL,
-                        timeout=PROBE_TIMEOUT_SECONDS,
-                    ).returncode
-                except subprocess.TimeoutExpired:
-                    return {"ran": False, "error": "the import check timed out after %d s" % PROBE_TIMEOUT_SECONDS}
-            stdout, stderr = _tail(out_path), _tail(err_path)
+            child = subprocess.Popen(
+                [sys.executable, "-I", "-S", "-c", _PROBE, json.dumps(search_path() if paths is None else paths)],
+                cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+            )
+            out, err = _Tail(child.stdout), _Tail(child.stderr)
+            out.start()
+            err.start()
+            try:
+                code = child.wait(timeout=PROBE_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+                return {"ran": False, "error": "the import check timed out after %d s" % PROBE_TIMEOUT_SECONDS}
+            finally:
+                stdout, stderr = out.text(), err.text()
+                for stream in (child.stdout, child.stderr):
+                    if stream is not None:
+                        stream.close()
     except Exception as error:
         return {"ran": False, "error": clean("%s: %s" % (type(error).__name__, error))}
     for line in reversed(stdout.splitlines()):
@@ -382,7 +417,8 @@ def collect(run_probe: bool = True, environ: Optional[Dict[str, str]] = None,
     free_threaded = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
     errors: List[str] = []
     packages = {name: _installed(name, errors) for name in PACKAGES}
-    requires = [parse_requirement(r) for r in _requires("struct-sdk")]
+    raw = _requires("struct-sdk", errors)
+    requires = None if raw is None else [parse_requirement(r) for r in raw]
     return {
         "python": {
             "implementation": sys.implementation.name,
@@ -393,15 +429,16 @@ def collect(run_probe: bool = True, environ: Optional[Dict[str, str]] = None,
             "platform": sys.platform,
             "machine": platform.machine(),
             "libc": _libc(),
+            "macos": (platform.mac_ver()[0] or None) if sys.platform == "darwin" else None,
         },
         "packages": packages,
         "metadata_errors": errors,
-        "sdk_requires": ["%s%s" % parsed for parsed in requires if parsed],
+        "sdk_requires": None if requires is None else ["%s%s" % parsed for parsed in requires if parsed],
         "native_wheel_tags": _wheel_tags("struct-sdk-native"),
         "probe": probe() if run_probe else {"ran": False, "error": "skipped (--metadata-only)"},
         "key": _key_kind(environ),
         "service": _service(environ),
-        "observations_env": environ.get("STRUCT_OBSERVATIONS") or None,
+        "observations_env": _observations_switch(environ),
         "startup_hook": environ.get(_RESTARTED) or None,
         "manager": _manager(directory or os.getcwd()),
     }
@@ -425,6 +462,28 @@ def capture_supported(python: Dict[str, Any]) -> Tuple[bool, str]:
     if pair not in {("darwin", "arm64"), ("darwin", "x86_64"), ("linux", "x86_64"), ("linux", "aarch64")}:
         return False, "Observations need Linux or macOS on x86_64 or arm64; this is %s %s" % pair
     return True, ""
+
+
+def _wheel_runtime(python: Dict[str, Any]) -> Tuple[Optional[Tuple[str, str]], Optional[Tuple[str, str]]]:
+    """(too old, can't tell): why no compiled native wheel fits this system, and where one does.
+
+    Compiled wheels need glibc 2.28+ or musl 1.2+ on Linux and macOS 11+.
+    """
+    if python.get("platform") == "darwin":
+        found = re.match(r"^(\d+)", python.get("macos") or "")
+        if found and int(found.group(1)) < 11:
+            return ("This is macOS %s, older than 11" % python["macos"], "macOS 11 or later"), None
+        return None, None
+    if python.get("platform") != "linux":
+        return None, None
+    glibc = re.match(r"^glibc (\d+)\.(\d+)", python.get("libc") or "")
+    if glibc:
+        if (int(glibc.group(1)), int(glibc.group(2))) < (2, 28):
+            return ("This system's glibc %s.%s is older than 2.28" % glibc.groups(),
+                    "a base image with glibc 2.28 or later (for example Debian 11, Ubuntu 20.04 or RHEL 8)"), None
+        return None, None
+    return None, ("this system uses musl older than 1.2 (Alpine before 3.13) or glibc older than 2.28",
+                  "a base image with musl 1.2+ or glibc 2.28+")
 
 
 def upgrade_command(manager: str) -> str:
@@ -486,6 +545,8 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
             _upgrade(facts),
         )
     unmet, unchecked = [], []
+    if facts.get("sdk_requires") is None:
+        unchecked.append("struct-sdk's requirements (its metadata could not be read)")
     for requirement in facts.get("sdk_requires") or []:
         parsed = parse_requirement(requirement)
         if parsed is None:
@@ -521,7 +582,10 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
 
     capture = probe_facts.get("capture") or {}
     loaded = capture.get("native_version")
-    if native and loaded and loaded != native:
+    loaded_key, native_key = version_key(loaded), version_key(native)
+    if native and loaded and (loaded_key is None or native_key is None) and loaded != native:
+        unchecked.append("native module version %s against distribution %s" % (loaded, native))
+    elif native and loaded and loaded_key != native_key:
         return _result(
             "import_incompatible", "likely", "native module %s, distribution %s" % (loaded, native),
             "The struct-sdk-native module that loads (%s) is not the installed distribution (%s): a stale "
@@ -552,23 +616,26 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
                    % (native, native))
         else:
             why = "struct-sdk-native %s is installed but its compiled module did not load (%s)." % (native, reason)
-        libc = re.match(r"^glibc (\d+)\.(\d+)", (facts.get("python") or {}).get("libc") or "")
-        if native is not None and libc and (int(libc.group(1)), int(libc.group(2))) < (2, 28):
+        reinstall = (
+            "reinstall struct-sdk-native %s with your dependency manager on the same OS, architecture "
+            "and Python as production (for uv: uv sync --reinstall-package struct-sdk-native; for pip: "
+            "python -m pip install --force-reinstall --no-deps \"struct-sdk-native==%s\"), then run this "
+            "checker again: it should show a compiled wheel. Then restart the service." % (native, native))
+        too_old, unknown = (None, None) if native is None else _wheel_runtime(facts.get("python") or {})
+        if too_old:
             return _result(
                 "native_unavailable", "confirmed", reason,
-                why + " This system's glibc %s.%s is older than 2.28, so no compiled wheel fits it and "
-                "reinstalling picks the fallback again. Telemetry still works." % libc.groups(),
-                "To capture Observations, build and run the service on a base image with glibc 2.28 or "
-                "later (for example Debian 11, Ubuntu 20.04 or RHEL 8), reinstall its dependencies there, "
-                "and run this checker again to confirm a compiled wheel.",
+                why + " %s, so no compiled wheel fits it and reinstalling picks the fallback again. "
+                "Telemetry still works." % too_old[0],
+                "To capture Observations, build and run the service on %s, reinstall its dependencies "
+                "there, and run this checker again to confirm a compiled wheel." % too_old[1],
             )
         return _result(
             "native_unavailable", "confirmed" if capture else "likely", reason, why,
             _upgrade(facts) if behind else
-            "Reinstall struct-sdk-native %s with your dependency manager on the same OS, architecture "
-            "and Python as production (for uv: uv sync --reinstall-package struct-sdk-native; for pip: "
-            "python -m pip install --force-reinstall --no-deps \"struct-sdk-native==%s\"), then run this "
-            "checker again: it should show a compiled wheel. Then restart the service." % (native, native),
+            ("If %s, no compiled wheel fits and reinstalling picks the fallback again: move to %s first. "
+             "Otherwise, %s" % (unknown[0], unknown[1], reinstall)) if unknown else
+            reinstall[0].upper() + reinstall[1:],
         )
     if capture.get("error"):
         return _result(
@@ -632,12 +699,11 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
         service = facts.get("service") or {}
         identity = "service.name=%s, deployment.environment.name=%s" % (
             service.get("name") or "(set in code)", service.get("environment") or "(set in code)")
-        switch = facts.get("observations_env")
-        if (switch or "").strip().lower() in ("off", "false", "0"):
+        if facts.get("observations_env") == "off":
             return _result(
                 "no_matching_process", "confirmed", reported,
-                "STRUCT_OBSERVATIONS=%s in this shell switches Observations off: the process sends "
-                "telemetry but never fetches the configuration." % switch,
+                "STRUCT_OBSERVATIONS in this shell switches Observations off: the process sends "
+                "telemetry but never fetches the configuration.",
                 "Remove STRUCT_OBSERVATIONS (and any observations=False passed to struct.init()), restart "
                 "the service, and send one new request through the observed code.",
             )
@@ -679,6 +745,15 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
             "Run 'python -c \"import struct_sdk\"' with the service's interpreter, and report its output "
             "with this checker's --json output to Struct.",
         )
+    if unchecked:
+        return _result(
+            "undetermined", "possible", "; ".join(unchecked),
+            "struct_sdk imports and capture is available, but the checker could not evaluate: %s."
+            % "; ".join(unchecked),
+            "Reinstall with your dependency manager so it resolves struct-sdk's own requirements (%s), then "
+            "run this checker again. If it still can't evaluate them, report its --json output to Struct."
+            % upgrade_command(facts.get("manager") or "pip"),
+        )
     if behind:
         return _result(
             "ready", "likely", reported,
@@ -687,10 +762,9 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
             _upgrade(facts),
         )
     return _result(
-        "ready", "likely" if unchecked else "confirmed", reported,
-        "struct-sdk %s, struct-sdk-native %s and OpenTelemetry %s are a matched set and capture is available.%s"
-        % (sdk, native, otel_sdk or "(not installed)",
-           " The checker could not evaluate: %s." % "; ".join(unchecked) if unchecked else ""),
+        "ready", "confirmed", reported,
+        "struct-sdk %s, struct-sdk-native %s and OpenTelemetry %s are a matched set and capture is available."
+        % (sdk, native, otel_sdk or "(not installed)"),
         "Restart the service if it predates this install, confirm with 'struct observations verify "
         "<scope-id> --since 15m' that no configuration_* condition is reported, and send one new "
         "request through the observed code.",
