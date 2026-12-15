@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "struct": {
+      "type": "http",
+      "url": "https://api.struct.ai/mcp"
+    }
+  }
+}
