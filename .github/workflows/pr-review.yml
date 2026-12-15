@@ -336,10 +336,10 @@ jobs:
             contains it.
 
             **How this review bot works**
-            This GitHub Actions workflow is the reviewer. It runs only when an
-            OWNER, MEMBER or COLLABORATOR, or someone with write access, comments
-            `/review` on a PR, or a bot does on a PR whose branch is in this
-            repository. After you exit, a
+            A human with current write, maintain or admin permission can request
+            this review by starting a PR conversation comment with `/review`.
+            Bots can request reviews only for same-repository changes.
+            After you exit, a
             later step posts your JSON as a GitHub review. It APPROVEs when
             there are no WARNING or ERROR findings (INFO comments still approve
             and are posted on that review), unless the diff is over the size
@@ -1073,8 +1073,8 @@ jobs:
             };
 
             // Public-repository rule: the bot approves only PRs whose head
-            // branch is in this repository and whose author is an OWNER,
-            // MEMBER or COLLABORATOR, or a bot that pushed to this repository.
+            // branch is in this repository and whose author currently has
+            // write, maintain or admin access or is a bot on this repository.
             // A fork or outside contributor's PR gets the same findings as a
             // COMMENT, because its content could have been written to steer
             // the reviewer. Read fresh from the API, not from the trigger.
@@ -1087,8 +1087,7 @@ jobs:
             const sameRepo = Boolean(headRepo) &&
               String(headRepo).toLowerCase() === `${owner}/${repo}`.toLowerCase();
             const authorIsBot = Boolean(pull.user && pull.user.type === 'Bot');
-            // GitHub reports a member whose membership is private as
-            // CONTRIBUTOR, so write access to this repository counts too.
+            // Check the author's current access independently of the requester.
             const authorHasWrite = async () => {
               try {
                 const { data } = await github.rest.repos.getCollaboratorPermissionLevel({

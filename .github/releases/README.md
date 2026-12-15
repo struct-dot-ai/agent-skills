@@ -1,14 +1,14 @@
 # Reviewing release downloads
 
-The GitHub marketplace uses the Git tree directly. Each downloadable release
+Marketplace installs from GitHub use the Git tree directly. Each downloadable release
 has two separately packaged files. The single-plugin archive contains the skill,
-MCP server, icons and license. The marketplace archive includes client catalogs.
+MCP connection configuration, icons and license. The marketplace archive includes client catalogs.
 Its README describes installation from an extracted directory.
 
 Before publishing a release, have a second maintainer review the versioned
 checksum file in a pull request. That reviewer should independently inspect the
-archive contents, compare them to the proposed source revision, check both MCP
-URLs and install both packages in clean profiles. A filename or a matching
+archive contents, compare them to the proposed source revision, confirm the MCP
+files point to the same hosted Struct endpoint and install both packages in clean profiles. A filename or a matching
 version alone does not establish which bytes were reviewed.
 
 For Struct 0.5.0 the reviewed source is commit
