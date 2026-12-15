@@ -127,14 +127,27 @@ sys.stdout.flush()
 # How much of the probe's own output is read back, from the end.
 PROBE_OUTPUT_TAIL_BYTES = 64 * 1024
 
-_PATH = re.compile(r"""(?:[A-Za-z]:)?(?:[\\/][^\s'"()<>,;]+)+""")
+# A path a quote or parentheses delimit, whatever it contains (spaces, an apostrophe inside a word,
+# one level of parentheses), then any other path: segments after a separator, with an apostrophe
+# inside a word, where words after a space belong to the path only when another separator follows
+# them ("/srv/O'Brien Corp (Acme)/app.py").
+_DELIMITED_PATH = re.compile(
+    r"""'(?:[A-Za-z]:)?[\\/](?:[^'\n]|'(?=[^\s,;:)\]'"]))*'|"(?:[A-Za-z]:)?[\\/](?:[^"\n]|"(?=[^\s,;:)\]'"]))*"|\((?:[A-Za-z]:)?[\\/](?:[^()\n]|\([^()\n]*\))*\)""")
+_PATH = re.compile(
+    r"""(?:[A-Za-z]:)?(?:[\\/][^\s'"()<>,;]+(?:'[^\s'"()<>,;]+)*(?:(?:\s+[^\s"<>,;\\/]+)+(?=[\\/]))?)+""")
 _SECRET = re.compile(r"\b(?:pk|sk)-[A-Za-z0-9._~+/=-]{6,}")
 
 
 def clean(text: str, limit: int = 300) -> str:
     """An error message without file paths or anything shaped like a Struct key."""
-    text = _SECRET.sub("<redacted>", _PATH.sub("<path>", " ".join(text.split())))
+    text = _scrub(text)
     return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def _scrub(text: str) -> str:
+    """Whitespace collapsed, file paths replaced with <path> and key-shaped text with <redacted>."""
+    text = _DELIMITED_PATH.sub(lambda found: found.group(0)[0] + "<path>" + found.group(0)[-1], " ".join(text.split()))
+    return _SECRET.sub("<redacted>", _PATH.sub("<path>", text))
 
 
 # --- Versions -------------------------------------------------------------------------------
@@ -954,7 +967,7 @@ def _redacted(value: Any) -> Any:
     """An output copy: in every string, whitespace collapsed and file paths and key-shaped text
     replaced, with nothing cut. Diagnosis reads the original values."""
     if isinstance(value, str):
-        return _SECRET.sub("<redacted>", _PATH.sub("<path>", " ".join(value.split())))
+        return _scrub(value)
     if isinstance(value, dict):
         redacted: Dict[Any, Any] = {}
         for key, item in value.items():
