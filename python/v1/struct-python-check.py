@@ -167,6 +167,14 @@ _PATH = re.compile(
     r"""(?:[A-Za-z]:|(?:(?:^|(?<=: )|(?<=\())[^\s'"()<>,;:\\/]+(?:'[^\s'"()<>,;:\\/]+)*(?:\s+[^\s'"()<>,;:\\/]+(?:'[^\s'"()<>,;:\\/]+)*)*"""
     r"""|[^\s'"()<>,;:\\/]+(?:'[^\s'"()<>,;:\\/]+)*)(?=[\\/][^\s'"()<>,;\\/]))?(?:[\\/][^\s'"()<>,;]+(?:'[^\s'"()<>,;]+)*(?:(?:\s+[^\s"<>,;\\/]+)+(?=[\\/])"""
     r"""|(?:\s+[^\s"<>,;:\\/]+)*?\s+[^\s"<>,;:\\/]+\.(?i:so(?:\.\d+)*|pyd|dll|dylib|pyc?|pth|whl|egg|zip|json|toml|cfg|ini|txt|exe)(?=$|[\s:,;)'"]))?)+""")
+# A native library's file name without a directory, as loaders report it: quoted ('Example Client.so'),
+# from the start of the text, a colon-separated field or parentheses, with spaces
+# ("OSError: Example Client.so: cannot open"), or one word ("ExampleClient.so: cannot open").
+_LIBRARY = r"(?i:so(?:\.\d+)*|pyd|dll|dylib)"
+_WORD = r"""[^\s'"()<>,;:\\/]+(?:'[^\s'"()<>,;:\\/]+)*"""
+_FILE_NAME = re.compile(
+    r"""(?<!\w)'(?:[^'\n]|'(?=\w))*?\.%s'(?!\w)|(?<!\w)"[^"\n]*?\.%s"(?!\w)""" % (_LIBRARY, _LIBRARY)
+    + r"""|(?:(?:^|(?<=: )|(?<=\())%s(?:\s+%s)*?|(?<![^\s=])%s)\.%s(?=$|[\s:,;)])""" % (_WORD, _WORD, _WORD, _LIBRARY))
 _SECRET = re.compile(r"\b(?:pk|sk)-[A-Za-z0-9._~+/=-]{6,}")
 
 
@@ -189,7 +197,9 @@ def clean(text: str, limit: int = 300) -> str:
 def _scrub(text: str) -> str:
     """Whitespace collapsed, file paths replaced with <path> and key-shaped text with <redacted>."""
     text = _DELIMITED_PATH.sub(lambda found: found.group(0)[0] + "<path>" + found.group(0)[-1], " ".join(text.split()))
-    return _SECRET.sub("<redacted>", _PATH.sub("<path>", text))
+    text = _FILE_NAME.sub(lambda found: found.group(0)[0] + "<path>" + found.group(0)[-1]
+                          if found.group(0)[0] in "'\"" else "<path>", _PATH.sub("<path>", text))
+    return _SECRET.sub("<redacted>", text)
 
 
 # --- Versions -------------------------------------------------------------------------------
