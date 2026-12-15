@@ -6,27 +6,19 @@ name: PR Review
 on:
   issue_comment:
     types: [created]
-  pull_request_review_comment:
-    types: [created]
-  pull_request_review:
-    types: [submitted]
-
 permissions: {}
 
 jobs:
   # Decides whether this comment may start a review. It holds no secrets and
   # only a read-only token, so a refused request never gets near the App key
-  # or the model key. The job `if` only drops comments without /review and
+  # or the model key. The job `if` filters comments without a leading /review and
   # this App's or Dependabot's own; the Authorize step makes the decision.
   authorize:
     if: |
       github.actor != (vars.PR_REVIEW_BOT || 'review-monkey[bot]') &&
       github.actor != 'dependabot[bot]' &&
-      (
-        (github.event_name == 'issue_comment' && github.event.issue.pull_request && contains(github.event.comment.body, '/review')) ||
-        (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '/review')) ||
-        (github.event_name == 'pull_request_review' && contains(github.event.review.body, '/review'))
-      )
+      github.event.issue.pull_request &&
+      startsWith(github.event.comment.body, '/review')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -37,37 +29,17 @@ jobs:
     steps:
       - name: Authorize the /review request
         id: authorize
-        uses: actions/github-script@v8
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         env:
           REVIEW_BOT: ${{ vars.PR_REVIEW_BOT || 'review-monkey[bot]' }}
         with:
           script: |
-            // Rules (see .github/PR_REVIEW_POLICY.md):
-            //  1. An OWNER, MEMBER or COLLABORATOR may request a review on any
-            //     PR, forks included. GitHub reports a member whose membership
-            //     is private as CONTRIBUTOR, so a commenter with write,
-            //     maintain or admin permission on this repository is accepted
-            //     too. On a fork PR it must be a conversation comment: GitHub
-            //     withholds secrets from review and review-comment events on
-            //     forks.
-            //  2. A bot may request one only on a PR whose head branch is in
-            //     this repository (pushing there needs write access), and only
-            //     with a comment that starts with /review. A bot login proves
-            //     nothing about who is behind it.
-            //  3. Everyone else is refused. Opening a PR starts nothing.
-            const TRUSTED = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
-            const WRITE = new Set(['admin', 'maintain', 'write']);
+            // Only the default branch handles review requests. Verify current
+            // repository permissions even for organization members.
             const { owner, repo } = context.repo;
-            const event = context.eventName;
-            const payload = context.payload;
-            const item = event === 'pull_request_review' ? payload.review : payload.comment;
-            const body = String((item && item.body) || '');
-            const user = (item && item.user) || {};
-            const login = String(user.login || '');
-            const association = String((item && item.author_association) || '').toUpperCase();
-            const isBot = user.type === 'Bot';
-            const isCommand = /^\/review(\s|$)/.test(body);
-
+            const { issue, comment } = context.payload;
+            const login = comment.user.login;
+            const prNumber = issue.pull_request && issue.number;
             const decide = (allowed, reason, prNumber) => {
               core.setOutput('allowed', allowed ? 'true' : 'false');
               core.setOutput('pr_number', allowed ? String(prNumber) : '');
@@ -76,50 +48,32 @@ jobs:
               return { allowed, reason };
             };
 
-            const prNumber = event === 'issue_comment'
-              ? (payload.issue && payload.issue.pull_request ? payload.issue.number : null)
-              : (payload.pull_request && payload.pull_request.number);
             if (!prNumber) return decide(false, 'the comment is not on a pull request');
             if (login === process.env.REVIEW_BOT || login === 'dependabot[bot]') {
               return decide(false, `${login} cannot request reviews`);
             }
-            if (!body.includes('/review')) return decide(false, 'no /review command');
-
-            // Review events carry the PR; a conversation comment does not, so
-            // fetch it when the head repository matters.
-            const isSameRepo = async () => {
-              const pull = payload.pull_request
-                || (await github.rest.pulls.get({ owner, repo, pull_number: prNumber })).data;
-              const headRepo = pull && pull.head && pull.head.repo && pull.head.repo.full_name;
-              return Boolean(headRepo) &&
-                String(headRepo).toLowerCase() === `${owner}/${repo}`.toLowerCase();
-            };
-
-            if (isBot) {
-              if (!isCommand) return decide(false, `${login} is a bot; a bot's comment must start with /review`);
-              if (!(await isSameRepo())) {
-                return decide(false, `${login} is a bot and PR #${prNumber} comes from a fork; a member must comment /review`);
-              }
-              return decide(true, `${login} is a bot on a same-repository branch`, prNumber);
+            if (!/^\/review(\s|$)/.test(comment.body)) {
+              return decide(false, 'start a conversation comment with /review');
             }
-            let role = association;
-            if (!TRUSTED.has(association)) {
-              let permission = 'none';
-              try {
-                const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username: login });
-                permission = String(data.permission || 'none');
-              } catch (err) {
-                if (Number(err.status) !== 404) throw err;
+            if (comment.user.type === 'Bot') {
+              const { data: pull } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
+              if (pull.head?.repo?.id !== context.payload.repository.id) {
+                return decide(false, 'a maintainer must request a review of an external PR');
               }
-              if (!WRITE.has(permission)) {
-                return decide(false, `${login} is ${association || 'unknown'} with ${permission} permission; only an OWNER, MEMBER or COLLABORATOR, or someone with write access, can request a review`);
-              }
-              role = `${association || 'unknown'} with ${permission} permission`;
+              return decide(true, 'bot request for a same-repository change', prNumber);
             }
-            if (event !== 'issue_comment' && !(await isSameRepo())) {
-              return decide(false, `PR #${prNumber} comes from a fork, where review events get no secrets; comment /review on the Conversation tab instead`);
+            if (comment.user.type !== 'User') return decide(false, 'expected a maintainer');
+            let permission;
+            try {
+              const result = await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username: login });
+              permission = result.data.permission;
+            } catch (err) {
+              if (Number(err.status) !== 404) throw err;
             }
-            return decide(true, `${login} is ${role}`, prNumber);
+            if (!['admin', 'maintain', 'write'].includes(permission)) {
+              return decide(false, 'write access required');
+            }
+            return decide(true, 'authorized maintainer', prNumber);
 
   pr-review:
     needs: authorize
@@ -141,9 +95,8 @@ jobs:
         id: pr
         env:
           COMMENT_BODY: ${{ github.event.comment.body }}
-          REVIEW_BODY: ${{ github.event.review.body }}
         run: |
-          TRIGGER="${COMMENT_BODY}${REVIEW_BODY}"
+          TRIGGER="$COMMENT_BODY"
           # Untrusted text. A random heredoc delimiter + printf so a crafted
           # body can't close the heredoc early and inject extra step outputs.
           {
@@ -160,7 +113,7 @@ jobs:
       # Secrets: PR_REVIEW_GH_APP_CLIENT_ID, PR_REVIEW_GH_APP_PRIVATE_KEY.
       - name: Mint read-only GitHub App token
         id: review-gh-read
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.PR_REVIEW_GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.PR_REVIEW_GH_APP_PRIVATE_KEY }}
@@ -175,7 +128,7 @@ jobs:
 
       - name: Mint write GitHub App token (start of run)
         id: review-gh-start
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.PR_REVIEW_GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.PR_REVIEW_GH_APP_PRIVATE_KEY }}
@@ -190,7 +143,7 @@ jobs:
 
       - name: Add initial reaction
         id: initial_reaction
-        uses: actions/github-script@v8
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         with:
           github-token: ${{ steps.review-gh-start.outputs.token }}
           script: |
@@ -241,7 +194,7 @@ jobs:
       # head SHA so the review shows in the PR's Checks.
       - name: Start check run
         id: check
-        uses: actions/github-script@v8
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         env:
           HEAD_SHA: ${{ steps.meta.outputs.head_sha }}
         with:
@@ -262,7 +215,7 @@ jobs:
       # the PR must not be able to supply them. The reviewer reads PR files as
       # git objects.
       - name: Checkout base commit
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ steps.meta.outputs.base_sha }}
           fetch-depth: 0
@@ -768,7 +721,7 @@ jobs:
       - name: Mint write GitHub App token (posting)
         id: review-gh-write
         if: always()
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.PR_REVIEW_GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.PR_REVIEW_GH_APP_PRIVATE_KEY }}
@@ -782,7 +735,7 @@ jobs:
 
       - name: Post Codex feedback
         id: post
-        uses: actions/github-script@v8
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         env:
           HEAD_SHA: ${{ steps.meta.outputs.head_sha }}
           REACTION_ID: ${{ steps.initial_reaction.outputs.reaction_id }}
@@ -799,7 +752,6 @@ jobs:
             const owner = context.repo.owner;
             const repo = context.repo.repo;
             const pull_number = Number(process.env.PR_NUMBER);
-            const TRUSTED_AUTHORS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
             let parsed;
 
             // Load structured output from Codex
@@ -1152,7 +1104,6 @@ jobs:
             };
             const authorTrusted = sameRepo && (
               authorIsBot ||
-              TRUSTED_AUTHORS.has(String(pull.author_association || '').toUpperCase()) ||
               await authorHasWrite()
             );
 
@@ -1212,7 +1163,7 @@ jobs:
 
       - name: Handle failure
         if: failure() && steps.review-gh-write.outputs.token
-        uses: actions/github-script@v8
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         env:
           REACTION_ID: ${{ steps.initial_reaction.outputs.reaction_id }}
         with:
@@ -1246,7 +1197,7 @@ jobs:
       # Close out the App-owned `PR Review` check.
       - name: Finish check run
         if: always() && steps.check.outputs.check_run_id && steps.review-gh-write.outputs.token
-        uses: actions/github-script@v8
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         env:
           CHECK_RUN_ID: ${{ steps.check.outputs.check_run_id }}
           JOB_STATUS: ${{ job.status }}
