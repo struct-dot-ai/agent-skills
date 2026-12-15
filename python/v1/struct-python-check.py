@@ -163,15 +163,17 @@ PROBE_OUTPUT_TAIL_BYTES = 64 * 1024
 _DELIMITED_PATH = re.compile(
     r"""'(?:[A-Za-z]:)?[\\/](?:[^'\n]|'(?=[^\s,;:)\]'"]))*'|"(?:[A-Za-z]:)?[\\/](?:[^"\n]|"(?=[^\s,;:)\]'"]))*"|\((?:[A-Za-z]:)?[\\/](?:[^()\n]|\([^()\n]*\))*\)"""
     r"""|(?<!\w)'(?=(?:[^'\n]|'(?=\w))*[\\/])(?:[^'\n]|'(?=\w))*'(?!\w)|(?<!\w)"(?=[^"\n]*[\\/])[^"\n]*"(?!\w)""")
+# A word of a path and a path segment; either may hold balanced parentheses ("Example(Customer)").
+_WORD = r"""(?:[^\s'"()<>,;:\\/]|\([^\s'"()<>,;:\\/]*\))+(?:'(?:[^\s'"()<>,;:\\/]|\([^\s'"()<>,;:\\/]*\))+)*"""
+_SEGMENT = r"""(?:[^\s'"()<>,;]|\([^\s'"()<>,;]*\))+(?:'(?:[^\s'"()<>,;]|\([^\s'"()<>,;]*\))+)*"""
 _PATH = re.compile(
-    r"""(?:[A-Za-z]:|(?:(?:^|(?<=: )|(?<=\())[^\s'"()<>,;:\\/]+(?:'[^\s'"()<>,;:\\/]+)*(?:\s+[^\s'"()<>,;:\\/]+(?:'[^\s'"()<>,;:\\/]+)*)*"""
-    r"""|[^\s'"()<>,;:\\/]+(?:'[^\s'"()<>,;:\\/]+)*)(?=[\\/][^\s'"()<>,;\\/]))?(?:[\\/][^\s'"()<>,;]+(?:'[^\s'"()<>,;]+)*(?:(?:\s+[^\s"<>,;\\/]+)+(?=[\\/])"""
-    r"""|(?:\s+[^\s"<>,;:\\/]+)*?\s+[^\s"<>,;:\\/]+\.(?i:so(?:\.\d+)*|pyd|dll|dylib|pyc?|pth|whl|egg|zip|json|toml|cfg|ini|txt|exe)(?=$|[\s:,;)'"]))?)+""")
+    r"""(?:[A-Za-z]:|(?:(?:^|(?<=: )|(?<=\())%s(?:\s+%s)*|%s)(?=[\\/][^\s'"()<>,;\\/]))?""" % (_WORD, _WORD, _WORD)
+    + r"""(?:[\\/]%s(?:(?:\s+[^\s"<>,;\\/]+)+(?=[\\/])""" % _SEGMENT
+    + r"""|(?:\s+[^\s"<>,;:\\/]+)*?\s+[^\s"<>,;:\\/]+\.(?i:so(?:\.\d+)*|pyd|dll|dylib|pyc?|pth|whl|egg|zip|json|toml|cfg|ini|txt|exe)(?=$|[\s:,;)'"]))?)+""")
 # A native library's file name without a directory, as loaders report it: quoted ('Example Client.so'),
 # from the start of the text, a colon-separated field or parentheses, with spaces
 # ("OSError: Example Client.so: cannot open"), or one word ("ExampleClient.so: cannot open").
 _LIBRARY = r"(?i:so(?:\.\d+)*|pyd|dll|dylib)"
-_WORD = r"""[^\s'"()<>,;:\\/]+(?:'[^\s'"()<>,;:\\/]+)*"""
 _FILE_NAME = re.compile(
     r"""(?<!\w)'(?:[^'\n]|'(?=\w))*?\.%s'(?!\w)|(?<!\w)"[^"\n]*?\.%s"(?!\w)""" % (_LIBRARY, _LIBRARY)
     + r"""|(?:(?:^|(?<=: )|(?<=\())%s(?:\s+%s)*?|(?<![^\s=])%s)\.%s(?=$|[\s:,;)])""" % (_WORD, _WORD, _WORD, _LIBRARY))
