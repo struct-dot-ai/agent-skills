@@ -353,8 +353,14 @@ def parse_requirement(text: str) -> Optional[Tuple[str, str]]:
     match = re.match(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*\(?([^)]*)\)?\s*$", text)
     if match is None:
         return None
-    specifier = match.group(2).replace(" ", "")
+    specifier = re.sub(r"\s+", "", match.group(2))
     return normalize(match.group(1)), specifier if re.fullmatch(r"[A-Za-z0-9.*+!_=<>~,-]*", specifier) else UNREADABLE
+
+
+def requirement_text(parsed: Tuple[str, str]) -> str:
+    """A parsed requirement written back so `parse_requirement` reads the same pair, unreadable included."""
+    name, specifier = parsed
+    return "%s (%s)" % (name, specifier) if specifier == UNREADABLE else name + specifier
 
 
 def normalize(name: str) -> str:
@@ -703,7 +709,7 @@ def collect(run_probe: bool = True, environ: Optional[Dict[str, str]] = None,
             continue
         raw_otel = _requires(name, errors, texts)
         parsed_otel = None if raw_otel is None else [p for p in map(parse_requirement, raw_otel) if p]
-        otel_requires[name] = None if parsed_otel is None else ["%s%s" % p for p in parsed_otel]
+        otel_requires[name] = None if parsed_otel is None else [requirement_text(p) for p in parsed_otel]
         for required, _ in parsed_otel or []:
             if required not in packages and required not in dependencies:
                 dependencies[required] = _installed(required, errors, texts)
@@ -723,7 +729,7 @@ def collect(run_probe: bool = True, environ: Optional[Dict[str, str]] = None,
         },
         "packages": packages,
         "metadata_errors": errors,
-        "sdk_requires": None if requires is None else ["%s%s" % parsed for parsed in requires if parsed],
+        "sdk_requires": None if requires is None else [requirement_text(parsed) for parsed in requires if parsed],
         "dependencies": dependencies,
         "otel_requires": otel_requires,
         "import_finders": _import_finders(),
