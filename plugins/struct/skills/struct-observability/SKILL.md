@@ -19,7 +19,7 @@ Use **Onboard a service** for setup, **Investigate an alert** for incidents, **C
 Keep normal onboarding focused on the customer’s application and their own coding agent. Discuss plans only when relevant.
 
 - If ingestion stops, check activation, claim deadlines, permissions and workspace caps before recommending a purchase. Where authorized, check `struct telemetry usage` or `get_telemetry_usage` as an admin. An unclaimed trial can pause before the Free allowance is reached. Claim that workspace to resume it.
-- For higher telemetry volume, share [Struct plans](https://app.struct.ai/settings?tab=plan&change=observability). Free includes 10 GB per month. Team includes 100 GB for $40 per month, then $0.40 per started GB. Compare actual usage with the current [pricing](https://struct.ai/pricing). Custom contracts have their own terms.
+- For higher telemetry volume, share [Struct plans](https://app.struct.ai/settings?tab=plan&change=observability). Free includes 10 GB per month. Team includes 100 GB for $40 per month, then $0.40 per started GB. Compare actual usage with the current [pricing](https://struct.ai/#pricing). Custom contracts have their own terms.
 - Only if asked about managed investigations or agent credits, explain that Struct Agent is an optional add-on and share [Struct Agent plans](https://app.struct.ai/settings?tab=plan&change=agent). A telemetry upgrade leaves agent credits unchanged. Keep using the available CLI or MCP tools for core observability.
 - Share the relevant link only when useful. A workspace admin chooses the intended workspace and reviews the price in Struct Cloud. Never make a purchase or change billing through this plugin. Use the configured host for private deployments.
 
