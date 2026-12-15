@@ -112,18 +112,25 @@ _PROBE = r'''
 import json, sys
 sys.path[:] = json.loads(sys.argv[1])
 out = {}
+def error_text(e):
+    message = str(e)
+    for name in ("filename", "filename2", "path"):
+        value = getattr(e, name, None)
+        if isinstance(value, str) and value:
+            message = message.replace(repr(value), "'<path>'").replace(value, "<path>")
+    return "%s: %s" % (type(e).__name__, message)
 try:
     from struct_sdk_native import capability_report
     r = capability_report()
     out["capture"] = {"available": bool(r.available), "reason": r.reason,
                       "native_version": r.native_version}
 except BaseException as e:
-    out["capture"] = {"error": "%s: %s" % (type(e).__name__, e)}
+    out["capture"] = {"error": error_text(e)}
 try:
     import struct_sdk
     out["sdk_import"] = {"ok": True}
 except BaseException as e:
-    out["sdk_import"] = {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+    out["sdk_import"] = {"ok": False, "error": error_text(e)}
 else:
     # Whether struct_sdk came from the installed distribution; only the answer is reported, no path.
     try:
@@ -147,7 +154,8 @@ PROBE_OUTPUT_TAIL_BYTES = 64 * 1024
 
 # A path a quote or parentheses delimit, whatever it contains (spaces, an apostrophe inside a word,
 # one level of parentheses), and a quoted relative path ('Example Customer/config.json'); then any
-# other path, relative ("ExampleCustomer/native.so") or absolute: segments after a separator, with an apostrophe inside a word, where words after a
+# other path, absolute or relative ("O'Brien/native.so"; from the start of a colon-separated field,
+# with spaces: "OSError: Example Customer/native.so: cannot open"): segments after a separator, with an apostrophe inside a word, where words after a
 # space belong to the path only when another separator follows them
 # ("/srv/O'Brien Corp (Acme)/app.py") or a later word ends in a Python or library file extension
 # ("/opt/Example Client.so: undefined symbol").
@@ -155,9 +163,20 @@ _DELIMITED_PATH = re.compile(
     r"""'(?:[A-Za-z]:)?[\\/](?:[^'\n]|'(?=[^\s,;:)\]'"]))*'|"(?:[A-Za-z]:)?[\\/](?:[^"\n]|"(?=[^\s,;:)\]'"]))*"|\((?:[A-Za-z]:)?[\\/](?:[^()\n]|\([^()\n]*\))*\)"""
     r"""|(?<!\w)'(?=[^'\n]*[\\/])[^'\n]*'(?!\w)|(?<!\w)"(?=[^"\n]*[\\/])[^"\n]*"(?!\w)""")
 _PATH = re.compile(
-    r"""(?:[A-Za-z]:|[^\s'"()<>,;:\\/]+(?=[\\/][^\s'"()<>,;\\/]))?(?:[\\/][^\s'"()<>,;]+(?:'[^\s'"()<>,;]+)*(?:(?:\s+[^\s"<>,;\\/]+)+(?=[\\/])"""
+    r"""(?:[A-Za-z]:|(?:(?:^|(?<=: ))[^\s'"()<>,;:\\/]+(?:'[^\s'"()<>,;:\\/]+)*(?:\s+[^\s'"()<>,;:\\/]+(?:'[^\s'"()<>,;:\\/]+)*)*"""
+    r"""|[^\s'"()<>,;:\\/]+(?:'[^\s'"()<>,;:\\/]+)*)(?=[\\/][^\s'"()<>,;\\/]))?(?:[\\/][^\s'"()<>,;]+(?:'[^\s'"()<>,;]+)*(?:(?:\s+[^\s"<>,;\\/]+)+(?=[\\/])"""
     r"""|(?:\s+[^\s"<>,;:\\/]+)*?\s+[^\s"<>,;:\\/]+\.(?i:so(?:\.\d+)*|pyd|dll|dylib|pyc?|pth|whl|egg|zip|json|toml|cfg|ini|txt|exe)(?=$|[\s:,;)'"]))?)+""")
 _SECRET = re.compile(r"\b(?:pk|sk)-[A-Za-z0-9._~+/=-]{6,}")
+
+
+def _error_text(error: BaseException) -> str:
+    """`Type: message`, with the file names the exception itself names replaced by <path>."""
+    message = str(error)
+    for name in ("filename", "filename2", "path"):
+        value = getattr(error, name, None)
+        if isinstance(value, str) and value:
+            message = message.replace(repr(value), "'<path>'").replace(value, "<path>")
+    return "%s: %s" % (type(error).__name__, message)
 
 
 def clean(text: str, limit: int = 300) -> str:
@@ -196,14 +215,17 @@ def parse_version(text: Optional[str]) -> Optional[Parsed]:
         return None
     epoch, release, pre, pre_n, post, implicit_post, dev, local = match.groups()
     post = implicit_post if implicit_post is not None else post
-    return (
-        tuple(int(part) for part in release.split(".")),
-        None if pre is None else (_PRE[pre.lower()], int(pre_n or 0)),
-        None if post is None else int(post or 0),
-        None if dev is None else int(dev or 0),
-        None if local is None else _local(local),
-        int(epoch or 0),
-    )
+    try:
+        return (
+            tuple(int(part) for part in release.split(".")),
+            None if pre is None else (_PRE[pre.lower()], int(pre_n or 0)),
+            None if post is None else int(post or 0),
+            None if dev is None else int(dev or 0),
+            None if local is None else _local(local),
+            int(epoch or 0),
+        )
+    except ValueError:  # a number past Python's integer-conversion digit limit
+        return None
 
 
 def _trimmed(release: Tuple[int, ...]) -> Tuple[int, ...]:
@@ -246,8 +268,11 @@ def _clause(version: str, mine: Parsed, op: str, bound: str) -> Optional[bool]:
         wildcard = re.match(r"^(?:(\d+)!)?(\d+(?:\.\d+)*)$", bound[:-2])
         if op not in ("==", "!=") or wildcard is None:
             return None
-        prefix = tuple(int(part) for part in wildcard.group(2).split("."))
-        epoch = int(wildcard.group(1) or 0)
+        try:
+            prefix = tuple(int(part) for part in wildcard.group(2).split("."))
+            epoch = int(wildcard.group(1) or 0)
+        except ValueError:
+            return None
         return (mine[5] == epoch and _padded(mine[0], len(prefix)) == prefix) == (op == "==")
     theirs = parse_version(bound)
     if theirs is None or (theirs[4] is not None and op not in ("==", "!=")):
@@ -321,7 +346,7 @@ def _installed(name: str, errors: List[str]) -> Optional[str]:
     except metadata.PackageNotFoundError:
         return None
     except Exception as error:
-        errors.append(clean("%s: %s: %s" % (name, type(error).__name__, error)))
+        errors.append(clean("%s: %s" % (name, _error_text(error))))
         return None
 
 
@@ -340,7 +365,7 @@ def _requires(name: str, errors: List[str]) -> Optional[List[str]]:
     except metadata.PackageNotFoundError:
         return []
     except Exception as error:
-        errors.append(clean("%s requirements: %s: %s" % (name, type(error).__name__, error)))
+        errors.append(clean("%s requirements: %s" % (name, _error_text(error))))
         return None
 
 
@@ -553,7 +578,7 @@ def _probe(paths: Optional[List[str]] = None) -> Dict[str, Any]:
             if code is None:
                 return {"ran": False, "error": "the import check timed out after %d s" % PROBE_TIMEOUT_SECONDS}
     except Exception as error:
-        return {"ran": False, "error": clean("%s: %s" % (type(error).__name__, error))}
+        return {"ran": False, "error": clean(_error_text(error))}
     for line in reversed(stdout.splitlines()):
         if line.startswith(_MARK):
             try:
