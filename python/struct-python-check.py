@@ -25,6 +25,38 @@ import tempfile
 from importlib import metadata
 from typing import Any, Dict, List, Optional, Tuple
 
+_HOOK_DIR = "opentelemetry/instrumentation/auto_instrumentation"
+_RESTARTED = "STRUCT_PYTHON_CHECK_SKIPPED_STARTUP_HOOK"
+
+
+def _is_hook_dir(entry: str) -> bool:
+    return entry.replace("\\", "/").rstrip("/").endswith(_HOOK_DIR)
+
+
+def _skip_startup_hook() -> None:
+    """Restart at once without OpenTelemetry's auto-instrumentation `sitecustomize`.
+
+    With that hook on `PYTHONPATH` (as the OpenTelemetry Operator sets it), Python runs it before
+    this file and it can start an SDK here. Replacing the process stops that SDK's threads before
+    they send anything, but not what the hook already did. With `OTEL_PYTHON_DISTRO=none` and
+    `OTEL_PYTHON_CONFIGURATOR=none` the hook starts nothing. The rest of `PYTHONPATH` is kept, so
+    imports resolve as the application's do.
+    """
+    hook = getattr(sys.modules.get("sitecustomize"), "__file__", None) or ""
+    if not _is_hook_dir(os.path.dirname(hook)) or os.environ.get(_RESTARTED):
+        return
+    environ = dict(os.environ)
+    environ["PYTHONPATH"] = os.pathsep.join(
+        entry for entry in environ.get("PYTHONPATH", "").split(os.pathsep) if entry and not _is_hook_dir(entry))
+    inert = environ.get("OTEL_PYTHON_DISTRO") == "none" and environ.get("OTEL_PYTHON_CONFIGURATOR") == "none"
+    environ[_RESTARTED] = "inert" if inert else "ran"
+    argv = list(getattr(sys, "orig_argv", None) or [sys.executable] + sys.argv)
+    os.execve(sys.executable, [sys.executable] + argv[1:], environ)
+
+
+if __name__ == "__main__":
+    _skip_startup_hook()
+
 CHECKER_VERSION = "1"
 # The newest struct-sdk / struct-sdk-native pair this checker was verified against.
 VERIFIED_SDK = "0.5.32"
@@ -54,6 +86,7 @@ _MARK = "STRUCT-PYTHON-CHECK:"
 
 _PROBE = r'''
 import json, sys
+sys.path[:] = json.loads(sys.argv[1])
 out = {}
 try:
     from struct_sdk_native import capability_report
@@ -69,6 +102,8 @@ except BaseException as e:
     out["sdk_import"] = {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
 sys.stdout.write("\nSTRUCT-PYTHON-CHECK:" + json.dumps(out) + "\n")
 '''
+# How much of the probe's own output is read back, from the end.
+PROBE_OUTPUT_TAIL_BYTES = 64 * 1024
 
 _PATH = re.compile(r"""(?:[A-Za-z]:)?(?:[\\/][^\s'"()<>,;]+)+""")
 _SECRET = re.compile(r"\b(?:pk|sk)-[A-Za-z0-9._~+/=-]{6,}")
@@ -84,30 +119,55 @@ def clean(text: str, limit: int = 300) -> str:
 
 _VERSION = re.compile(
     r"^v?(\d+(?:\.\d+)*)(?:[-_.]?(a|b|rc|alpha|beta|c)[-_.]?(\d*))?"
-    r"(?:[-_.]?(?:post|rev|r)[-_.]?(\d*))?(?:[-_.]?dev[-_.]?(\d*))?(?:\+.*)?$",
+    r"(?:[-_.]?(?:post|rev|r)[-_.]?(\d*))?(?:[-_.]?dev[-_.]?(\d*))?(?:\+([a-z0-9.]+))?$",
     re.IGNORECASE,
 )
 _PRE = {"a": 0, "alpha": 0, "b": 1, "beta": 1, "c": 2, "rc": 2}
 
+# (release, pre-release, post-release, dev-release, local label) of one PEP 440 version.
+Parsed = Tuple[Tuple[int, ...], Optional[Tuple[int, int]], Optional[int], Optional[int], Optional[str]]
 
-def version_key(text: Optional[str]) -> Optional[Tuple[Any, ...]]:
-    """A sortable PEP 440 key for ordinary versions, or None for one this checker can't read."""
+
+def parse_version(text: Optional[str]) -> Optional[Parsed]:
     match = _VERSION.match((text or "").strip())
     if match is None:
         return None
-    release, pre, pre_n, post, dev = match.groups()
-    parts = [int(part) for part in release.split(".")]
+    release, pre, pre_n, post, dev, local = match.groups()
+    return (
+        tuple(int(part) for part in release.split(".")),
+        None if pre is None else (_PRE[pre.lower()], int(pre_n or 0)),
+        None if post is None else int(post or 0),
+        None if dev is None else int(dev or 0),
+        None if local is None else local.lower(),
+    )
+
+
+def _trimmed(release: Tuple[int, ...]) -> Tuple[int, ...]:
+    parts = list(release)
     while len(parts) > 1 and parts[-1] == 0:
         parts.pop()
+    return tuple(parts)
+
+
+def _padded(release: Tuple[int, ...], length: int) -> Tuple[int, ...]:
+    return (release + (0,) * length)[:length]
+
+
+def _key(parsed: Parsed) -> Tuple[Any, ...]:
+    release, pre, post, dev, _ = parsed
     if pre is not None:
-        pre_key: Tuple[int, int] = (_PRE[pre.lower()], int(pre_n or 0))
+        pre_key: Tuple[int, int] = pre
     elif dev is not None and post is None:
         pre_key = (-1, 0)
     else:
         pre_key = (3, 0)
-    post_key = -1 if post is None else int(post or 0)
-    dev_key = float("inf") if dev is None else int(dev or 0)
-    return (tuple(parts), pre_key, post_key, dev_key)
+    return (_trimmed(release), pre_key, -1 if post is None else post, float("inf") if dev is None else dev)
+
+
+def version_key(text: Optional[str]) -> Optional[Tuple[Any, ...]]:
+    """A sortable PEP 440 key of the public version, or None for one this checker can't read."""
+    parsed = parse_version(text)
+    return None if parsed is None else _key(parsed)
 
 
 def older(version: Optional[str], than: str) -> Optional[bool]:
@@ -115,43 +175,62 @@ def older(version: Optional[str], than: str) -> Optional[bool]:
     return None if mine is None or theirs is None else mine < theirs
 
 
+def _clause(version: str, mine: Parsed, op: str, bound: str) -> Optional[bool]:
+    if op == "===":
+        return version.strip().lower() == bound.lower()
+    if bound.endswith(".*"):
+        if op not in ("==", "!=") or not re.match(r"^\d+(\.\d+)*$", bound[:-2]):
+            return None
+        prefix = tuple(int(part) for part in bound[:-2].split("."))
+        return (_padded(mine[0], len(prefix)) == prefix) == (op == "==")
+    theirs = parse_version(bound)
+    if theirs is None or (theirs[4] is not None and op not in ("==", "!=")):
+        return None
+    if op in ("==", "!="):
+        equal = _key(mine) == _key(theirs) and (theirs[4] is None or mine[4] == theirs[4])
+        return equal == (op == "==")
+    a, b = _key(mine), _key(theirs)
+    same_release = _trimmed(mine[0]) == _trimmed(theirs[0])
+    if op == "~=":
+        if len(theirs[0]) < 2:
+            return None
+        prefix = theirs[0][:-1]
+        return a >= b and _padded(mine[0], len(prefix)) == prefix
+    if op == "<":
+        # A pre-release of the bound itself is excluded unless the bound is a pre-release.
+        excluded = same_release and theirs[1] is None and theirs[3] is None and (
+            mine[1] is not None or mine[3] is not None)
+        return a < b and not excluded
+    if op == ">":
+        # A post-release of the bound itself is excluded unless the bound is a post-release.
+        excluded = same_release and theirs[2] is None and mine[2] is not None and mine[1] == theirs[1]
+        return a > b and not excluded
+    return {"<=": a <= b, ">=": a >= b}[op]
+
+
 def satisfies(version: str, specifier: str) -> Optional[bool]:
     """Whether a version meets a comma-separated specifier, or None when either can't be read."""
+    mine = parse_version(version)
+    if mine is None:
+        return None
+    unknown = False
     for clause in filter(None, (part.strip() for part in specifier.split(","))):
-        match = re.match(r"^(~=|==|!=|<=|>=|<|>|===)\s*(\S+)$", clause)
+        match = re.match(r"^(===|~=|==|!=|<=|>=|<|>)\s*(\S+)$", clause)
         if match is None:
             return None
-        op, bound = match.groups()
-        if op == "===":
-            if version != bound:
-                return False
-            continue
-        if bound.endswith(".*") and op in ("==", "!="):
-            prefix = bound[:-2].split(".")
-            same = version.split(".")[: len(prefix)] == prefix
-            if same != (op == "=="):
-                return False
-            continue
-        mine, theirs = version_key(version), version_key(bound)
-        if mine is None or theirs is None:
-            return None
-        if op == "~=":
-            prefix = bound.split(".")[:-1]
-            upper = version_key(".".join(prefix[:-1] + [str(int(prefix[-1]) + 1)])) if prefix and prefix[-1].isdigit() else None
-            ok = mine >= theirs and upper is not None and mine < upper
-        else:
-            ok = {
-                "==": mine == theirs, "!=": mine != theirs, "<": mine < theirs,
-                "<=": mine <= theirs, ">": mine > theirs, ">=": mine >= theirs,
-            }[op]
-        if not ok:
+        ok = _clause(version, mine, *match.groups())
+        if ok is False:
             return False
-    return True
+        unknown = unknown or ok is None
+    return None if unknown else True
 
 
 def parse_requirement(text: str) -> Optional[Tuple[str, str]]:
-    """(name, specifier) for an unconditional requirement; None for one with a marker or extra."""
-    if ";" in text:
+    """(name, specifier) for an unconditional requirement, ignoring requested extras.
+
+    None for one with a marker or a direct reference (`name @ url`), which is never reported.
+    """
+    if ";" in text or "@" in text:
         return None
     match = re.match(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*\(?([^)]*)\)?\s*$", text)
     if match is None:
@@ -166,10 +245,14 @@ def normalize(name: str) -> str:
 # --- Facts ----------------------------------------------------------------------------------
 
 
-def _installed(name: str) -> Optional[str]:
+def _installed(name: str, errors: List[str]) -> Optional[str]:
+    """The installed version; None when absent. A distribution that can't be read is an error."""
     try:
         return metadata.version(name)
-    except Exception:
+    except metadata.PackageNotFoundError:
+        return None
+    except Exception as error:
+        errors.append(clean("%s: %s: %s" % (name, type(error).__name__, error)))
         return None
 
 
@@ -233,19 +316,52 @@ def _manager(directory: str) -> str:
     return "pip"
 
 
-def probe() -> Dict[str, Any]:
-    """Import the SDK and read the native capability report in a child process."""
+def search_path() -> List[str]:
+    """This interpreter's import path, absolute, without OpenTelemetry's auto-instrumentation hook.
+
+    The probe imports with exactly this path, so it sees what the application sees, relative
+    `PYTHONPATH` entries included, but no `sitecustomize` that would start instrumentation.
+    """
+    paths = []
+    for entry in sys.path:
+        entry = os.path.abspath(entry or os.curdir)
+        if _is_hook_dir(entry):
+            continue
+        if entry not in paths:
+            paths.append(entry)
+    return paths
+
+
+def _tail(path: str) -> str:
+    with open(path, "rb") as stream:
+        stream.seek(0, os.SEEK_END)
+        stream.seek(max(0, stream.tell() - PROBE_OUTPUT_TAIL_BYTES))
+        return stream.read().decode("utf-8", "replace")
+
+
+def probe(paths: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Import the SDK and read the native capability report in an isolated child process.
+
+    `-I` keeps the child's startup from reading `PYTHONPATH` or the user's site, so no startup
+    hook runs; the child then imports with `paths`. Its output goes to files, and only their ends
+    are read back.
+    """
     try:
         with tempfile.TemporaryDirectory() as cwd:
-            done = subprocess.run(
-                [sys.executable, "-c", _PROBE], cwd=cwd, capture_output=True, text=True,
-                timeout=PROBE_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL,
-            )
-    except subprocess.TimeoutExpired:
-        return {"ran": False, "error": "timed out after %d s" % PROBE_TIMEOUT_SECONDS}
+            out_path, err_path = os.path.join(cwd, "out"), os.path.join(cwd, "err")
+            with open(out_path, "wb") as out, open(err_path, "wb") as err:
+                try:
+                    code = subprocess.run(
+                        [sys.executable, "-I", "-c", _PROBE, json.dumps(search_path() if paths is None else paths)],
+                        cwd=cwd, stdout=out, stderr=err, stdin=subprocess.DEVNULL,
+                        timeout=PROBE_TIMEOUT_SECONDS,
+                    ).returncode
+                except subprocess.TimeoutExpired:
+                    return {"ran": False, "error": "the import check timed out after %d s" % PROBE_TIMEOUT_SECONDS}
+            stdout, stderr = _tail(out_path), _tail(err_path)
     except Exception as error:
         return {"ran": False, "error": clean("%s: %s" % (type(error).__name__, error))}
-    for line in reversed(done.stdout.splitlines()):
+    for line in reversed(stdout.splitlines()):
         if line.startswith(_MARK):
             try:
                 found = json.loads(line[len(_MARK):])
@@ -256,14 +372,17 @@ def probe() -> Dict[str, Any]:
                     part["error"] = clean(part["error"])
             found["ran"] = True
             return found
-    tail = (done.stderr.strip().splitlines() or ["exit status %d" % done.returncode])[-1]
-    return {"ran": False, "error": clean(tail)}
+    last = (stderr.strip().splitlines() or ["no output"])[-1]
+    return {"ran": False, "error": clean("the import check exited with status %d: %s" % (code, last))}
 
 
 def collect(run_probe: bool = True, environ: Optional[Dict[str, str]] = None,
             directory: Optional[str] = None) -> Dict[str, Any]:
     environ = dict(os.environ if environ is None else environ)
     free_threaded = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
+    errors: List[str] = []
+    packages = {name: _installed(name, errors) for name in PACKAGES}
+    requires = [parse_requirement(r) for r in _requires("struct-sdk")]
     return {
         "python": {
             "implementation": sys.implementation.name,
@@ -275,12 +394,15 @@ def collect(run_probe: bool = True, environ: Optional[Dict[str, str]] = None,
             "machine": platform.machine(),
             "libc": _libc(),
         },
-        "packages": {name: _installed(name) for name in PACKAGES},
-        "sdk_requires": [r for r in _requires("struct-sdk") if parse_requirement(r)],
+        "packages": packages,
+        "metadata_errors": errors,
+        "sdk_requires": ["%s%s" % parsed for parsed in requires if parsed],
         "native_wheel_tags": _wheel_tags("struct-sdk-native"),
         "probe": probe() if run_probe else {"ran": False, "error": "skipped (--metadata-only)"},
         "key": _key_kind(environ),
         "service": _service(environ),
+        "observations_env": environ.get("STRUCT_OBSERVATIONS") or None,
+        "startup_hook": environ.get(_RESTARTED) or None,
         "manager": _manager(directory or os.getcwd()),
     }
 
@@ -339,7 +461,15 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
     sdk_import = probe_facts.get("sdk_import") or {}
     import_error = sdk_import.get("error") if sdk_import.get("ok") is False else None
     behind = sdk is not None and older(sdk, VERIFIED_SDK) is True
+    unreadable = [e for e in facts.get("metadata_errors") or [] if e.startswith(("struct-sdk:", "struct-sdk-native:"))]
 
+    if unreadable:
+        return _result(
+            "undetermined", "possible", unreadable[0],
+            "The installed package metadata could not be read, so the checker can't tell what is installed.",
+            "Reinstall struct-sdk with your dependency manager (%s), then run this checker again."
+            % upgrade_command(facts.get("manager") or "pip"),
+        )
     if sdk is None:
         return _result(
             "sdk_missing", "confirmed", None,
@@ -355,7 +485,7 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
             "OpenTelemetry %s or later, which %s fixed." % (sdk, otel_sdk, OTEL_IMPORT_FIX, OTEL_IMPORT_BREAK, OTEL_IMPORT_FIX),
             _upgrade(facts),
         )
-    unmet = []
+    unmet, unchecked = [], []
     for requirement in facts.get("sdk_requires") or []:
         parsed = parse_requirement(requirement)
         if parsed is None:
@@ -364,8 +494,11 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
         installed = packages.get(name)
         if name not in packages or not specifier:
             continue
-        if installed is None or satisfies(installed, specifier) is False:
+        met = None if installed is None else satisfies(installed, specifier)
+        if installed is None or met is False:
             unmet.append("%s %s (installed: %s)" % (name, specifier, installed or "missing"))
+        elif met is None:
+            unchecked.append("%s %s" % (name, specifier))
     if unmet:
         return _result(
             "import_incompatible", "confirmed" if import_error else "likely", import_error,
@@ -386,9 +519,19 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
             "error remains, report it to Struct with this checker's --json output.",
         )
 
+    capture = probe_facts.get("capture") or {}
+    loaded = capture.get("native_version")
+    if native and loaded and loaded != native:
+        return _result(
+            "import_incompatible", "likely", "native module %s, distribution %s" % (loaded, native),
+            "The struct-sdk-native module that loads (%s) is not the installed distribution (%s): a stale "
+            "copy or another path shadows it." % (loaded, native),
+            "Reinstall struct-sdk-native with your dependency manager (%s), remove other copies from "
+            "the import path, then run this checker again." % upgrade_command(facts.get("manager") or "pip"),
+        )
+
     # 2. Native capture runtime unavailable.
     supported, unsupported_why = capture_supported(facts.get("python") or {})
-    capture = probe_facts.get("capture") or {}
     tags = facts.get("native_wheel_tags") or []
     fallback = bool(tags) and all(tag.endswith("-none-any") for tag in tags)
     if not supported:
@@ -409,13 +552,23 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
                    % (native, native))
         else:
             why = "struct-sdk-native %s is installed but its compiled module did not load (%s)." % (native, reason)
+        libc = re.match(r"^glibc (\d+)\.(\d+)", (facts.get("python") or {}).get("libc") or "")
+        if native is not None and libc and (int(libc.group(1)), int(libc.group(2))) < (2, 28):
+            return _result(
+                "native_unavailable", "confirmed", reason,
+                why + " This system's glibc %s.%s is older than 2.28, so no compiled wheel fits it and "
+                "reinstalling picks the fallback again. Telemetry still works." % libc.groups(),
+                "To capture Observations, build and run the service on a base image with glibc 2.28 or "
+                "later (for example Debian 11, Ubuntu 20.04 or RHEL 8), reinstall its dependencies there, "
+                "and run this checker again to confirm a compiled wheel.",
+            )
         return _result(
             "native_unavailable", "confirmed" if capture else "likely", reason, why,
             _upgrade(facts) if behind else
-            "Reinstall struct-sdk-native from this platform's wheel with your dependency manager (for "
-            "uv: uv sync --reinstall-package struct-sdk-native; for pip: python -m pip install "
-            "--force-reinstall --no-deps --only-binary=:all: \"struct-sdk-native==%s\"), building on the "
-            "same OS, architecture and Python as production. Then restart the service." % native,
+            "Reinstall struct-sdk-native %s with your dependency manager on the same OS, architecture "
+            "and Python as production (for uv: uv sync --reinstall-package struct-sdk-native; for pip: "
+            "python -m pip install --force-reinstall --no-deps \"struct-sdk-native==%s\"), then run this "
+            "checker again: it should show a compiled wheel. Then restart the service." % (native, native),
         )
     if capture.get("error"):
         return _result(
@@ -479,29 +632,53 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
         service = facts.get("service") or {}
         identity = "service.name=%s, deployment.environment.name=%s" % (
             service.get("name") or "(set in code)", service.get("environment") or "(set in code)")
+        switch = facts.get("observations_env")
+        if (switch or "").strip().lower() in ("off", "false", "0"):
+            return _result(
+                "no_matching_process", "confirmed", reported,
+                "STRUCT_OBSERVATIONS=%s in this shell switches Observations off: the process sends "
+                "telemetry but never fetches the configuration." % switch,
+                "Remove STRUCT_OBSERVATIONS (and any observations=False passed to struct.init()), restart "
+                "the service, and send one new request through the observed code.",
+            )
         if service_telemetry == "absent":
             return _result(
                 "no_matching_process", "likely", reported,
-                "No telemetry arrived from the scope's service and environment, so no running process "
-                "matches it. From this shell's settings the process reports %s." % identity,
+                "No telemetry arrived from the scope's exact service and environment, so no running "
+                "process matches it. From this shell's settings the process reports %s." % identity,
                 "Make the service report the scope's exact service name and environment, restart it, "
-                "and check 'struct telemetry services --since 15m' lists it.",
+                "and check that its telemetry arrives with that environment.",
             )
         if service_telemetry == "seen":
             return _result(
-                "absent_traffic", "likely", reported,
-                "The service sends telemetry, so a process matches, but the observed code has not run "
-                "since that process fetched the configuration.",
+                "absent_traffic", "possible", reported,
+                "Telemetry from the scope's exact service and environment arrives, so a process matches. "
+                "Either the observed code has not run since that process fetched the configuration, or "
+                "the process doesn't fetch it because its code passes observations=False to struct.init().",
                 "Send one new request that runs the observed function, then re-run "
-                "'struct observations verify <scope-id> --since 15m'.",
+                "'struct observations verify <scope-id> --since 15m'. If it still shows no_data_yet, "
+                "check the service's struct.init() call for observations=False.",
             )
         return _result(
             "undetermined", "possible", reported,
             "no_data_yet means either no process matches the scope or the observed code has not run.",
-            "Run 'struct telemetry services --since 1h --json'. Re-run this checker with "
-            "--service-telemetry seen if the scope's service is listed, or absent if it isn't.",
+            "Count the last hour's spans from the scope's exact service and environment with 'struct "
+            "telemetry query', filtering on service.name and resource.deployment.environment.name (the "
+            "Python SDK docs show the command). Re-run this checker with --service-telemetry seen if the "
+            "count is above zero, or absent if it is zero.",
         )
 
+    # 4. Nothing found: ready only once the import and capture were confirmed in this environment.
+    if not (sdk_import.get("ok") is True and capture.get("available") is True):
+        skipped = not probe_facts.get("ran") and "metadata-only" in (probe_facts.get("error") or "")
+        return _result(
+            "undetermined", "possible", probe_facts.get("error") or reported,
+            "The installed versions look matched, but the checker could not confirm that struct_sdk "
+            "imports and native capture is available.",
+            "Run this checker again without --metadata-only." if skipped else
+            "Run 'python -c \"import struct_sdk\"' with the service's interpreter, and report its output "
+            "with this checker's --json output to Struct.",
+        )
     if behind:
         return _result(
             "ready", "likely", reported,
@@ -510,9 +687,10 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
             _upgrade(facts),
         )
     return _result(
-        "ready", "confirmed" if probe_facts.get("ran") else "likely", reported,
-        "struct-sdk %s, struct-sdk-native %s and OpenTelemetry %s are a matched set and capture is available."
-        % (sdk, native, otel_sdk or "(not installed)"),
+        "ready", "likely" if unchecked else "confirmed", reported,
+        "struct-sdk %s, struct-sdk-native %s and OpenTelemetry %s are a matched set and capture is available.%s"
+        % (sdk, native, otel_sdk or "(not installed)",
+           " The checker could not evaluate: %s." % "; ".join(unchecked) if unchecked else ""),
         "Restart the service if it predates this install, confirm with 'struct observations verify "
         "<scope-id> --since 15m' that no configuration_* condition is reported, and send one new "
         "request through the observed code.",
@@ -573,6 +751,11 @@ def text(result: Dict[str, Any]) -> str:
             "telemetry_only_ingest": "is a telemetry-only ingest key", "api_key": "is an API key",
             "unrecognized": "has an unrecognized format"}.get(facts.get("key"), "unknown"),
     ]
+    if facts.get("startup_hook") == "ran":
+        lines.append(
+            "Startup:       OpenTelemetry's auto-instrumentation hook on PYTHONPATH ran before this checker "
+            "and may have started an SDK that contacted Struct; the checker restarted without it. Next time, "
+            "start the checker with OTEL_PYTHON_DISTRO=none OTEL_PYTHON_CONFIGURATOR=none.")
     return "\n".join(lines)
 
 
@@ -584,7 +767,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--reported", choices=REPORTED,
                         help="a code Struct reported for this service, e.g. from 'struct observations verify'")
     parser.add_argument("--service-telemetry", choices=("seen", "absent"),
-                        help="with --reported no_data_yet: whether 'struct telemetry services' lists the scope's service")
+                        help="with --reported no_data_yet: whether telemetry from the scope's exact service "
+                             "and environment arrived")
     parser.add_argument("--metadata-only", action="store_true",
                         help="read package metadata only; don't import struct_sdk in a child process")
     parser.add_argument("--json", action="store_true", help="print one JSON object")
