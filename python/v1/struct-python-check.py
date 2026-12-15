@@ -117,6 +117,8 @@ _PROBE = r'''
 import json, re, sys
 sys.path[:] = json.loads(sys.argv[1])
 out = {}
+def fits(value, pattern):
+    return value if isinstance(value, str) and len(value) <= 200 and re.fullmatch(pattern, value) else None
 def describe(e):
     text = str(e)
     low = text.lower()
@@ -141,8 +143,10 @@ def describe(e):
     found = re.search(r"cannot import name '([^']*)' from '([^']*)'", text)
     module = getattr(e, "name", None) if isinstance(e, ImportError) else None
     errno = getattr(e, "errno", None) if isinstance(e, OSError) else None
-    return {"type": type(e).__name__, "category": category, "module": found.group(2) if found else module,
-            "name": found.group(1) if found else None, "errno": errno, "text": ("%s: %s" % (type(e).__name__, text))[:4000]}
+    return {"type": fits(type(e).__name__, r"[A-Za-z_][A-Za-z0-9_]*"), "category": category,
+            "module": fits(found.group(2) if found else module, r"[A-Za-z_][A-Za-z0-9_.]*"),
+            "name": fits(found.group(1) if found else None, r"[A-Za-z_][A-Za-z0-9_]*"),
+            "errno": errno if isinstance(errno, int) else None, "text": ("%s: %s" % (type(e).__name__, text))[:4000]}
 try:
     from struct_sdk_native import capability_report
     r = capability_report()
@@ -175,6 +179,8 @@ sys.stdout.flush()
 '''
 # How much of the probe's own output is read back, from the end.
 PROBE_OUTPUT_TAIL_BYTES = 64 * 1024
+# How much of one error's text --include-error-text keeps; the probe cuts its own the same way.
+ERROR_TEXT_CHARS = 4000
 
 _CATEGORIES = ("missing_module", "missing_name", "symbol_missing", "abi_mismatch", "native_load_failed",
                "os_error", "import_failed", "raised", "metadata_unreadable", "probe_failed")
@@ -195,7 +201,7 @@ def _error(found: Any, raw: Dict[str, str], where: str) -> Dict[str, Any]:
     """
     found = found if isinstance(found, dict) else {}
     if isinstance(found.get("text"), str):
-        raw[where] = found["text"]
+        raw[where] = found["text"][:ERROR_TEXT_CHARS]
     category = found.get("category") if found.get("category") in _CATEGORIES else "raised"
     errno = found.get("errno")
     error = {
@@ -665,11 +671,11 @@ def _probe(paths: Optional[List[str]], raw: Dict[str, str]) -> Dict[str, Any]:
             if not isinstance(found, dict):
                 break
             if code != 0 and (found.get("sdk_import") or {}).get("ok") is not False:
-                raw["probe"] = last
+                raw["probe"] = last[:ERROR_TEXT_CHARS]
                 return {"ran": False, "category": "crashed",
                         "error": "the import check reported its result, then exited with status %d" % code}
             return {"ran": True, **_probe_result(found, raw)}
-    raw["probe"] = last
+    raw["probe"] = last[:ERROR_TEXT_CHARS]
     return {"ran": False, "category": "crashed", "error": "the import check exited with status %d" % code}
 
 
