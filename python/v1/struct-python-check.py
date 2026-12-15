@@ -18,6 +18,7 @@ import json
 import os
 import platform
 import re
+import signal
 import subprocess
 import sys
 import sysconfig
@@ -56,8 +57,25 @@ def _skip_startup_hook() -> None:
     # A site-packages .pth can put the hook back on the path; these keep it inert after the restart.
     environ["OTEL_PYTHON_DISTRO"] = "none"
     environ["OTEL_PYTHON_CONFIGURATOR"] = "none"
-    argv = list(getattr(sys, "orig_argv", None) or [sys.executable] + sys.argv)
-    os.execve(sys.executable, [sys.executable] + argv[1:], environ)
+    orig_argv = getattr(sys, "orig_argv", None)
+    argv = orig_argv[1:] if orig_argv else _interpreter_options() + sys.argv
+    os.execve(sys.executable, [sys.executable] + argv, environ)
+
+
+def _interpreter_options() -> List[str]:
+    """This interpreter's startup options, rebuilt from `sys.flags` where `sys.orig_argv` is missing
+    (Python 3.8 and 3.9), so a restart keeps -I, -E, -s and -S."""
+    flags = sys.flags
+    options = ["-I"] if flags.isolated else (["-E"] if flags.ignore_environment else []) + (
+        ["-s"] if flags.no_user_site else [])
+    options += ["-S"] if flags.no_site else []
+    options += ["-B"] if flags.dont_write_bytecode else []
+    options += ["-" + "O" * flags.optimize] if flags.optimize else []
+    options += ["-" + "b" * flags.bytes_warning] if flags.bytes_warning else []
+    options += ["-W" + option for option in sys.warnoptions]
+    options += ["-X" + (name if value is True else "%s=%s" % (name, value))
+                for name, value in getattr(sys, "_xoptions", {}).items()]
+    return options
 
 
 if __name__ == "__main__":
@@ -129,12 +147,14 @@ PROBE_OUTPUT_TAIL_BYTES = 64 * 1024
 
 # A path a quote or parentheses delimit, whatever it contains (spaces, an apostrophe inside a word,
 # one level of parentheses), then any other path: segments after a separator, with an apostrophe
-# inside a word, where words after a space belong to the path only when another separator follows
-# them ("/srv/O'Brien Corp (Acme)/app.py").
+# inside a word, where up to four words after a space belong to the path only when another
+# separator follows them ("/srv/O'Brien Corp (Acme)/app.py") or the last ends in a Python or
+# library file extension ("/opt/Example Client.so: undefined symbol").
 _DELIMITED_PATH = re.compile(
     r"""'(?:[A-Za-z]:)?[\\/](?:[^'\n]|'(?=[^\s,;:)\]'"]))*'|"(?:[A-Za-z]:)?[\\/](?:[^"\n]|"(?=[^\s,;:)\]'"]))*"|\((?:[A-Za-z]:)?[\\/](?:[^()\n]|\([^()\n]*\))*\)""")
 _PATH = re.compile(
-    r"""(?:[A-Za-z]:)?(?:[\\/][^\s'"()<>,;]+(?:'[^\s'"()<>,;]+)*(?:(?:\s+[^\s"<>,;\\/]+)+(?=[\\/]))?)+""")
+    r"""(?:[A-Za-z]:)?(?:[\\/][^\s'"()<>,;]+(?:'[^\s'"()<>,;]+)*(?:(?:\s+[^\s"<>,;\\/]+)+(?=[\\/])"""
+    r"""|(?:\s+[^\s"<>,;:\\/]+){0,3}\s+[^\s"<>,;:\\/]+\.(?i:so(?:\.\d+)*|pyd|dll|dylib|pyc?|pth|whl|egg|zip|json|toml|cfg|ini|txt|exe)(?=$|[\s:,;)'"]))?)+""")
 _SECRET = re.compile(r"\b(?:pk|sk)-[A-Za-z0-9._~+/=-]{6,}")
 
 
@@ -241,13 +261,13 @@ def _clause(version: str, mine: Parsed, op: str, bound: str) -> Optional[bool]:
         prefix = theirs[0][:-1]
         return a >= b and mine[5] == theirs[5] and _padded(mine[0], len(prefix)) == prefix
     if op == "<":
-        # A pre-release of the bound itself is excluded unless the bound is a pre-release.
-        excluded = same_release and theirs[1] is None and theirs[3] is None and (
-            mine[1] is not None or mine[3] is not None)
-        return a < b and not excluded
+        # As current pip and uv read it: below a final bound means below its first development build.
+        if same_release and theirs[1] is None and theirs[3] is None:
+            return a < b[:4] + (0,) if theirs[2] is not None else False
+        return a < b
     if op == ">":
-        # A post-release or local build of the bound's release is excluded unless the bound is a post-release.
-        excluded = same_release and ((theirs[2] is None and mine[2] is not None) or mine[4] is not None)
+        # Above a final or pre-release bound excludes its own post-releases, which share its pre-release segment.
+        excluded = same_release and theirs[2] is None and theirs[3] is None and mine[1] == theirs[1]
         return a > b and not excluded
     return {"<=": a <= b, ">=": a >= b}[op]
 
@@ -439,7 +459,33 @@ def _end(child: "subprocess.Popen[bytes]") -> None:
     child.wait()
 
 
+class _Cancelled(BaseException):
+    """SIGTERM arrived while the probe ran."""
+
+
 def probe(paths: Optional[List[str]] = None) -> Dict[str, Any]:
+    """The import check; a SIGTERM while it runs stops the probe's session and removes its directory
+    first, then ends the checker with the handler it had before."""
+    def cancel(signum: int, frame: Any) -> None:
+        raise _Cancelled()
+
+    try:
+        previous = signal.signal(signal.SIGTERM, cancel)
+    except (ValueError, OSError, AttributeError):
+        return _probe(paths)
+    if previous is None:
+        previous = signal.SIG_DFL
+    try:
+        return _probe(paths)
+    except _Cancelled:
+        signal.signal(signal.SIGTERM, previous)
+        os.kill(os.getpid(), signal.SIGTERM)
+        raise SystemExit(128 + signal.SIGTERM)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def _probe(paths: Optional[List[str]] = None) -> Dict[str, Any]:
     """Import the SDK and read the native capability report in an isolated child process.
 
     `-I -S` keeps the child's startup from reading `PYTHONPATH`, the user's site or any site
