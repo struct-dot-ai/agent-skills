@@ -20,9 +20,9 @@
   "mcpServers": "./.mcp.json",
   "interface": {
     "developerName": "VillageAI Inc.",
-    "displayName": "Struct Observability",
+    "displayName": "Struct",
     "shortDescription": "Add live telemetry with Struct",
-    "longDescription": "Investigate incidents, estimate event volume and fill gaps in monitoring with Struct Observations. Set up a workspace, check SDK support and verify new signals on running Python and Node.js services.",
+    "longDescription": "Struct is an observability platform. Use your coding agent to investigate incidents and add live telemetry with Observations. Set up a workspace, check SDK support and verify new signals on running Python and Node.js services.",
     "category": "Developer Tools",
     "websiteURL": "https://github.com/struct-dot-ai/agent-skills",
     "supportURL": "https://docs.struct.ai/help/troubleshooting",

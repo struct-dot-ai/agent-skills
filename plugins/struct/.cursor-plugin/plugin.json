@@ -16,6 +16,6 @@
     "observations",
     "incidents"
   ],
-  "displayName": "Struct Observability",
+  "displayName": "Struct",
   "logo": "assets/struct.svg"
 }

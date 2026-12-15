@@ -1,8 +1,8 @@
-# Struct Observability
+# Struct
 
-Use your coding agent to investigate a slow request, add missing telemetry or plan monitoring for a change before it ships. This plugin combines the Struct Cloud MCP server with the `struct-observability` skill. It uses your authorized Struct workspace. Installing the plugin does not install an SDK in your application.
+Struct is an observability platform. Use your coding agent to query logs, metrics and traces, investigate slow requests and add live telemetry without redeploying. This plugin combines the Struct Cloud MCP server with the `struct-observability` skill. It uses your authorized Struct workspace. Installing the plugin does not install an SDK in your application.
 
-Published by VillageAI Inc. under the [MIT License](LICENSE). The skill works with your own agent. For a new trial, follow the [quickstart](https://docs.struct.ai/quickstart). On supported servers the agent can verify live Observations with temporary access while you claim the workspace.
+Published by VillageAI Inc. under the [MIT License](LICENSE). For a new trial, follow the [quickstart](https://docs.struct.ai/quickstart). On supported servers the agent can verify live Observations with temporary access while you claim the workspace.
 
 ## Install from an extracted marketplace
 
@@ -44,7 +44,7 @@ Check that the agent can read a known service or monitor. Before adding an Obser
 
 ## Plans
 
-Use [Observability plans](https://app.struct.ai/settings?tab=plan&change=observability) for higher telemetry volume. [Struct Agent](https://app.struct.ai/settings?tab=plan&change=agent) is an optional managed add-on if you want Struct to run investigations without maintaining an agent yourself. A workspace admin can review plans in the web app. The plugin cannot purchase subscriptions.
+Use [Struct plans](https://app.struct.ai/settings?tab=plan&change=observability) for higher telemetry volume. A workspace admin can review plans in the web app. The plugin cannot purchase subscriptions.
 
 ## Report friction
 
