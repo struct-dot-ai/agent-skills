@@ -4,10 +4,13 @@
 Run it with the application's own interpreter, for example `uv run python struct-python-check.py`
 or `python struct-python-check.py` inside the container. It reads installed package metadata, which
 works even when `import struct_sdk` fails, and tries that import and the native capability report
-in a short-lived child process. It makes no network call, never calls `struct.init()`, and prints
-no key or payload. Errors are reported as their type, a fixed category and fields the checker parses
-itself (a module name, an errno); their own text, which may contain file paths, is printed only with
---include-error-text.
+in a short-lived child process. It makes no network call and never calls `struct.init()`. Its
+default output never contains the value of STRUCT_INGEST_KEY (only its kind), a payload, a file path
+or an error's own text: errors are reported as their type, a fixed category and fields the checker
+parses itself (a module name, an errno). It does contain installed package names and versions as
+their metadata records them (local labels included) and the service name and environment, so review
+the whole output before sharing it. --include-error-text adds the error text, which may contain file
+paths, names or keys.
 
 Exit status: 0 when the verdict is `ready`, 1 when it names a problem or can't decide, 2 for a usage
 error. Only the Python standard library is used, and Python 3.8 or later runs it.
