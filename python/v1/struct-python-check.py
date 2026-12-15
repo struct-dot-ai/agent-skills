@@ -341,6 +341,22 @@ def _manager(directory: str) -> str:
     return "pip"
 
 
+def _import_finders() -> List[str]:
+    """Import finders that startup code added to this interpreter, such as editable installs'.
+
+    The probe runs without startup code, so it can't use them.
+    """
+    found = []
+    for finder in sys.meta_path:
+        kind = finder if isinstance(finder, type) else type(finder)
+        module = getattr(kind, "__module__", "") or ""
+        if module in ("builtins", "_frozen_importlib", "_frozen_importlib_external", "importlib.machinery",
+                      "_distutils_hack", "_virtualenv", "zipimport", "six"):
+            continue
+        found.append(clean("%s.%s" % (module, getattr(kind, "__qualname__", kind.__name__)), 100))
+    return found
+
+
 def search_path() -> List[str]:
     """This interpreter's import path, absolute, without OpenTelemetry's auto-instrumentation hook.
 
@@ -449,6 +465,10 @@ def collect(run_probe: bool = True, environ: Optional[Dict[str, str]] = None,
     packages = {name: _installed(name, errors) for name in PACKAGES}
     raw = _requires("struct-sdk", errors)
     requires = None if raw is None else [parse_requirement(r) for r in raw]
+    dependencies = {
+        parsed[0]: _installed(parsed[0], errors)
+        for parsed in requires or [] if parsed and parsed[0] not in packages
+    }
     return {
         "python": {
             "implementation": sys.implementation.name,
@@ -464,6 +484,8 @@ def collect(run_probe: bool = True, environ: Optional[Dict[str, str]] = None,
         "packages": packages,
         "metadata_errors": errors,
         "sdk_requires": None if requires is None else ["%s%s" % parsed for parsed in requires if parsed],
+        "dependencies": dependencies,
+        "import_finders": _import_finders(),
         "native_wheel_tags": _wheel_tags("struct-sdk-native"),
         "probe": probe() if run_probe else {"ran": False, "error": "skipped (--metadata-only)"},
         "key": _key_kind(environ),
@@ -575,6 +597,8 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
             _upgrade(facts),
         )
     unmet, unchecked = [], []
+    if version_key(sdk) is None:
+        unchecked.append("struct-sdk version %s" % sdk)
     if facts.get("sdk_requires") is None:
         unchecked.append("struct-sdk's requirements (its metadata could not be read)")
     for requirement in facts.get("sdk_requires") or []:
@@ -582,9 +606,10 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
         if parsed is None:
             continue
         name, specifier = parsed
-        installed = packages.get(name)
-        if name not in packages:
+        dependencies = facts.get("dependencies") or {}
+        if name not in packages and name not in dependencies:
             continue
+        installed = packages.get(name) if name in packages else dependencies.get(name)
         if installed is None and any(e.startswith(name + ":") for e in facts.get("metadata_errors") or []):
             unchecked.append("%s %s (its metadata could not be read)" % (name, specifier or "(any version)"))
             continue
@@ -602,6 +627,16 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
             "Reinstall with your dependency manager so it resolves struct-sdk's own requirements: %s, "
             "removing any separate struct-sdk-native or OpenTelemetry pin that conflicts. Then restart the service."
             % upgrade_command(facts.get("manager") or "pip"),
+        )
+    finders = facts.get("import_finders") or []
+    if finders and probe_facts.get("ran"):
+        return _result(
+            "undetermined", "possible", "import finders the check can't use: %s" % ", ".join(finders),
+            "This interpreter resolves some imports through finders that startup code installed (for example "
+            "an editable install). The checker's import check runs without startup code, so its result "
+            "(%s) may not match the application's." % ("import ok" if sdk_import.get("ok") else import_error or "no result"),
+            "Run 'python -c \"import struct_sdk, struct_sdk_native; print(struct_sdk_native.capability_report())\"' "
+            "with the service's interpreter and report its output with this checker's --json output to Struct.",
         )
     if import_error:
         return _result(
@@ -623,8 +658,10 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
             "import_incompatible", "likely", "native module %s, distribution %s" % (loaded, native),
             "The struct-sdk-native module that loads (%s) is not the installed distribution (%s): a stale "
             "copy or another path shadows it." % (loaded, native),
-            "Reinstall struct-sdk-native with your dependency manager (%s), remove other copies from "
-            "the import path, then run this checker again." % upgrade_command(facts.get("manager") or "pip"),
+            "Remove other struct-sdk-native copies from the import path, then reinstall struct-sdk-native %s "
+            "with your dependency manager (for uv: uv sync --reinstall-package struct-sdk-native; for pip: "
+            "python -m pip install --force-reinstall --no-deps \"struct-sdk-native==%s\") and run this "
+            "checker again." % (native, native),
         )
 
     # 2. Native capture runtime unavailable.
@@ -742,9 +779,10 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
             service.get("name") or "(set in code)", service.get("environment") or "(set in code)")
         if facts.get("observations_env") == "off":
             return _result(
-                "no_matching_process", "confirmed", reported,
-                "STRUCT_OBSERVATIONS in this shell switches Observations off: the process sends "
-                "telemetry but never fetches the configuration.",
+                "no_matching_process", "likely", reported,
+                "STRUCT_OBSERVATIONS in this shell switches Observations off, so the process sends telemetry "
+                "but doesn't fetch the configuration, unless its code passes observations=True to "
+                "struct.init(), which overrides the switch.",
                 "Remove STRUCT_OBSERVATIONS (and any observations=False passed to struct.init()), restart "
                 "the service, and send one new request through the observed code.",
             )
