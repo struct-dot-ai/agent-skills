@@ -146,15 +146,17 @@ sys.stdout.flush()
 PROBE_OUTPUT_TAIL_BYTES = 64 * 1024
 
 # A path a quote or parentheses delimit, whatever it contains (spaces, an apostrophe inside a word,
-# one level of parentheses), then any other path: segments after a separator, with an apostrophe
-# inside a word, where up to four words after a space belong to the path only when another
-# separator follows them ("/srv/O'Brien Corp (Acme)/app.py") or the last ends in a Python or
-# library file extension ("/opt/Example Client.so: undefined symbol").
+# one level of parentheses), and a quoted relative path ('Example Customer/config.json'); then any
+# other path: segments after a separator, with an apostrophe inside a word, where words after a
+# space belong to the path only when another separator follows them
+# ("/srv/O'Brien Corp (Acme)/app.py") or a later word ends in a Python or library file extension
+# ("/opt/Example Client.so: undefined symbol").
 _DELIMITED_PATH = re.compile(
-    r"""'(?:[A-Za-z]:)?[\\/](?:[^'\n]|'(?=[^\s,;:)\]'"]))*'|"(?:[A-Za-z]:)?[\\/](?:[^"\n]|"(?=[^\s,;:)\]'"]))*"|\((?:[A-Za-z]:)?[\\/](?:[^()\n]|\([^()\n]*\))*\)""")
+    r"""'(?:[A-Za-z]:)?[\\/](?:[^'\n]|'(?=[^\s,;:)\]'"]))*'|"(?:[A-Za-z]:)?[\\/](?:[^"\n]|"(?=[^\s,;:)\]'"]))*"|\((?:[A-Za-z]:)?[\\/](?:[^()\n]|\([^()\n]*\))*\)"""
+    r"""|(?<!\w)'(?=[^'\n]*[\\/])[^'\n]*'(?!\w)|(?<!\w)"(?=[^"\n]*[\\/])[^"\n]*"(?!\w)""")
 _PATH = re.compile(
     r"""(?:[A-Za-z]:)?(?:[\\/][^\s'"()<>,;]+(?:'[^\s'"()<>,;]+)*(?:(?:\s+[^\s"<>,;\\/]+)+(?=[\\/])"""
-    r"""|(?:\s+[^\s"<>,;:\\/]+){0,3}\s+[^\s"<>,;:\\/]+\.(?i:so(?:\.\d+)*|pyd|dll|dylib|pyc?|pth|whl|egg|zip|json|toml|cfg|ini|txt|exe)(?=$|[\s:,;)'"]))?)+""")
+    r"""|(?:\s+[^\s"<>,;:\\/]+)*?\s+[^\s"<>,;:\\/]+\.(?i:so(?:\.\d+)*|pyd|dll|dylib|pyc?|pth|whl|egg|zip|json|toml|cfg|ini|txt|exe)(?=$|[\s:,;)'"]))?)+""")
 _SECRET = re.compile(r"\b(?:pk|sk)-[A-Za-z0-9._~+/=-]{6,}")
 
 
@@ -463,26 +465,47 @@ class _Cancelled(BaseException):
     """SIGTERM arrived while the probe ran."""
 
 
+_CANCEL = {"armed": False, "pending": False}
+
+
+def _on_sigterm(signum: int, frame: Any) -> None:
+    """Record a SIGTERM; raise it only where cleanup of the started probe is guaranteed to run."""
+    _CANCEL["pending"] = True
+    if _CANCEL["armed"]:
+        _CANCEL["armed"] = False
+        raise _Cancelled()
+
+
+def _arm() -> None:
+    """From here on a SIGTERM raises at once; one recorded before now raises immediately."""
+    _CANCEL["armed"] = True
+    if _CANCEL["pending"]:
+        _CANCEL["armed"] = False
+        raise _Cancelled()
+
+
 def probe(paths: Optional[List[str]] = None) -> Dict[str, Any]:
     """The import check; a SIGTERM while it runs stops the probe's session and removes its directory
     first, then ends the checker with the handler it had before."""
-    def cancel(signum: int, frame: Any) -> None:
-        raise _Cancelled()
-
+    _CANCEL.update(armed=False, pending=False)
     try:
-        previous = signal.signal(signal.SIGTERM, cancel)
+        previous = signal.signal(signal.SIGTERM, _on_sigterm)
     except (ValueError, OSError, AttributeError):
         return _probe(paths)
     if previous is None:
         previous = signal.SIG_DFL
+    found: Dict[str, Any] = {}
     try:
-        return _probe(paths)
+        found = _probe(paths)
     except _Cancelled:
+        pass
+    finally:
+        _CANCEL["armed"] = False
         signal.signal(signal.SIGTERM, previous)
+    if _CANCEL["pending"]:
         os.kill(os.getpid(), signal.SIGTERM)
         raise SystemExit(128 + signal.SIGTERM)
-    finally:
-        signal.signal(signal.SIGTERM, previous)
+    return found
 
 
 def _probe(paths: Optional[List[str]] = None) -> Dict[str, Any]:
@@ -503,6 +526,7 @@ def _probe(paths: Optional[List[str]] = None) -> Dict[str, Any]:
             readers: List[_Tail] = []
             code: Optional[int] = None
             try:
+                _arm()
                 for stream in (child.stdout, child.stderr):
                     reader = _Tail(stream)
                     reader.start()
@@ -512,6 +536,7 @@ def _probe(paths: Optional[List[str]] = None) -> Dict[str, Any]:
                 except subprocess.TimeoutExpired:
                     pass
             finally:
+                _CANCEL["armed"] = False
                 _end(child)
                 stdout, stderr = (reader.text() for reader in readers) if len(readers) == 2 else ("", "")
                 for reader in readers:
