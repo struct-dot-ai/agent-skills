@@ -138,7 +138,7 @@ def clean(text: str, limit: int = 300) -> str:
 
 _VERSION = re.compile(
     r"^v?(?:(\d+)!)?(\d+(?:\.\d+)*)(?:[-_.]?(a|b|rc|alpha|beta|c)[-_.]?(\d*))?"
-    r"(?:[-_.]?(?:post|rev|r)[-_.]?(\d*))?(?:[-_.]?dev[-_.]?(\d*))?(?:\+([a-z0-9]+(?:[-_.][a-z0-9]+)*))?$",
+    r"(?:[-_.]?(?:post|rev|r)[-_.]?(\d*)|-(\d+))?(?:[-_.]?dev[-_.]?(\d*))?(?:\+([a-z0-9]+(?:[-_.][a-z0-9]+)*))?$",
     re.IGNORECASE,
 )
 _PRE = {"a": 0, "alpha": 0, "b": 1, "beta": 1, "c": 2, "rc": 2}
@@ -156,7 +156,8 @@ def parse_version(text: Optional[str]) -> Optional[Parsed]:
     match = _VERSION.match((text or "").strip())
     if match is None:
         return None
-    epoch, release, pre, pre_n, post, dev, local = match.groups()
+    epoch, release, pre, pre_n, post, implicit_post, dev, local = match.groups()
+    post = implicit_post if implicit_post is not None else post
     return (
         tuple(int(part) for part in release.split(".")),
         None if pre is None else (_PRE[pre.lower()], int(pre_n or 0)),
@@ -487,6 +488,21 @@ def collect(run_probe: bool = True, environ: Optional[Dict[str, str]] = None,
         parsed[0]: _installed(parsed[0], errors)
         for parsed in requires or [] if parsed and parsed[0] not in packages
     }
+    # OpenTelemetry's own packages pin each other exactly; their requirements are checked too.
+    otel_requires: Dict[str, Optional[List[str]]] = {}
+    pending = [parsed[0] for parsed in requires or [] if parsed and parsed[0].startswith("opentelemetry-")]
+    while pending:
+        name = pending.pop()
+        if name in otel_requires:
+            continue
+        if name not in packages and name not in dependencies:
+            dependencies[name] = _installed(name, errors)
+        if (packages.get(name) if name in packages else dependencies.get(name)) is None:
+            continue
+        raw_otel = _requires(name, errors)
+        parsed_otel = None if raw_otel is None else [p for p in map(parse_requirement, raw_otel) if p]
+        otel_requires[name] = None if parsed_otel is None else ["%s%s" % p for p in parsed_otel]
+        pending += [p[0] for p in parsed_otel or [] if p[0].startswith("opentelemetry-")]
     return {
         "python": {
             "implementation": sys.implementation.name,
@@ -503,6 +519,7 @@ def collect(run_probe: bool = True, environ: Optional[Dict[str, str]] = None,
         "metadata_errors": errors,
         "sdk_requires": None if requires is None else ["%s%s" % parsed for parsed in requires if parsed],
         "dependencies": dependencies,
+        "otel_requires": otel_requires,
         "import_finders": _import_finders(),
         "native_wheel_tags": _wheel_tags("struct-sdk-native"),
         "probe": {"ran": False, "error": "skipped (--metadata-only)"} if not run_probe else (
@@ -578,6 +595,19 @@ def _upgrade(facts: Dict[str, Any]) -> str:
     )
 
 
+def _command_safe(version: Optional[str]) -> bool:
+    """Whether a metadata version may appear in a command: a PEP 440 version and nothing else."""
+    return version_key(version) is not None and re.fullmatch(r"[A-Za-z0-9.!+_-]+", version or "") is not None
+
+
+def _native_reinstall(native: str) -> str:
+    """The reinstall commands for one native version. Only a version that parses reaches a command,
+    and the whole argument is single-quoted, so metadata never runs as shell."""
+    assert _command_safe(native)
+    return ("for uv: uv sync --reinstall-package struct-sdk-native; for pip: python -m pip install "
+            "--force-reinstall --no-deps 'struct-sdk-native==%s'" % native)
+
+
 def _result(verdict: str, certainty: str, reason: Optional[str], why: str, recovery: str) -> Dict[str, Any]:
     assert verdict in VERDICTS and certainty in ("confirmed", "likely", "possible")
     return {"verdict": verdict, "certainty": certainty, "reason": reason, "why": why, "recovery": recovery}
@@ -621,28 +651,36 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
         unchecked.append("struct-sdk version %s" % sdk)
     if facts.get("sdk_requires") is None:
         unchecked.append("struct-sdk's requirements (its metadata could not be read)")
-    for requirement in facts.get("sdk_requires") or []:
-        parsed = parse_requirement(requirement)
-        if parsed is None:
-            continue
-        name, specifier = parsed
-        dependencies = facts.get("dependencies") or {}
-        if name not in packages and name not in dependencies:
-            continue
-        installed = packages.get(name) if name in packages else dependencies.get(name)
-        if installed is None and any(e.startswith(name + ":") for e in facts.get("metadata_errors") or []):
-            unchecked.append("%s %s (its metadata could not be read)" % (name, specifier or "(any version)"))
-            continue
-        met = None if installed is None else (satisfies(installed, specifier) if specifier else True)
-        if installed is None or met is False:
-            unmet.append("%s %s (installed: %s)" % (name, specifier or "(any version)", installed or "missing"))
-        elif met is None:
-            unchecked.append("%s %s" % (name, specifier))
+    dependencies = facts.get("dependencies") or {}
+    owners: List[Tuple[str, Optional[List[str]]]] = [("struct-sdk", facts.get("sdk_requires"))]
+    for owner, owned in sorted((facts.get("otel_requires") or {}).items()):
+        if owned is None:
+            unchecked.append("%s's requirements (its metadata could not be read)" % owner)
+        owners.append((owner, owned))
+    for owner, owned in owners:
+        owner_version = packages.get(owner) if owner in packages else dependencies.get(owner)
+        by = "" if owner == "struct-sdk" else ", required by %s %s" % (owner, owner_version)
+        for requirement in owned or []:
+            parsed = parse_requirement(requirement)
+            if parsed is None:
+                continue
+            name, specifier = parsed
+            if name not in packages and name not in dependencies:
+                continue
+            installed = packages.get(name) if name in packages else dependencies.get(name)
+            if installed is None and any(e.startswith(name + ":") for e in facts.get("metadata_errors") or []):
+                unchecked.append("%s %s%s (its metadata could not be read)" % (name, specifier or "(any version)", by))
+                continue
+            met = None if installed is None else (satisfies(installed, specifier) if specifier else True)
+            if installed is None or met is False:
+                unmet.append("%s %s%s (installed: %s)" % (name, specifier or "(any version)", by, installed or "missing"))
+            elif met is None:
+                unchecked.append("%s %s%s" % (name, specifier, by))
     if unmet:
         return _result(
             "import_incompatible", "confirmed" if import_error else "likely", import_error,
-            "struct-sdk %s requires %s. The packages were installed out of step, for example with "
-            "--no-deps or a separate pin." % (sdk, "; ".join(unmet)),
+            "struct-sdk %s and the OpenTelemetry packages it uses require %s. The packages were installed "
+            "out of step, for example with --no-deps or a separate pin." % (sdk, "; ".join(unmet)),
             _upgrade(facts) if behind else
             "Reinstall with your dependency manager so it resolves struct-sdk's own requirements: %s, "
             "removing any separate struct-sdk-native or OpenTelemetry pin that conflicts. Then restart the service."
@@ -683,7 +721,7 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
     capture = probe_facts.get("capture") or {}
     loaded = capture.get("native_version")
     loaded_key, native_key = version_key(loaded), version_key(native)
-    if native and loaded and (loaded_key is None or native_key is None) and loaded != native:
+    if native and loaded and (loaded_key is None or not _command_safe(native)) and loaded != native:
         unchecked.append("native module version %s against distribution %s" % (loaded, native))
     elif native and loaded and loaded_key != native_key:
         return _result(
@@ -691,9 +729,7 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
             "The struct-sdk-native module that loads (%s) is not the installed distribution (%s): a stale "
             "copy or another path shadows it." % (loaded, native),
             "Remove other struct-sdk-native copies from the import path, then reinstall struct-sdk-native %s "
-            "with your dependency manager (for uv: uv sync --reinstall-package struct-sdk-native; for pip: "
-            "python -m pip install --force-reinstall --no-deps \"struct-sdk-native==%s\") and run this "
-            "checker again." % (native, native),
+            "with your dependency manager (%s) and run this checker again." % (native, _native_reinstall(native)),
         )
 
     # 2. Native capture runtime unavailable.
@@ -727,12 +763,21 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
             )
         else:
             why = "struct-sdk-native %s is installed but its compiled module did not load (%s)." % (native, reason)
-        reinstall = (
-            "reinstall struct-sdk-native %s with your dependency manager on the same OS, architecture "
-            "and Python as production (for uv: uv sync --reinstall-package struct-sdk-native; for pip: "
-            "python -m pip install --force-reinstall --no-deps \"struct-sdk-native==%s\"), then run this "
-            "checker again: it should show a compiled wheel. Then restart the service." % (native, native))
         too_old, unknown = (None, None) if native is None else _wheel_runtime(facts.get("python") or {})
+        if native is not None and not _command_safe(native) and not too_old:
+            return _result(
+                "undetermined", "possible", "struct-sdk-native version %s" % native,
+                why + " Its version isn't a valid version, so the checker can't name a matching reinstall.",
+                "Reinstall struct-sdk from the package index with your dependency manager (%s) so it installs "
+                "its own exact struct-sdk-native, then run this checker again." % upgrade_command(facts.get("manager") or "pip"),
+            )
+        reinstall = (
+            "reinstall struct-sdk with your dependency manager (%s) so it installs its own exact "
+            "struct-sdk-native, then run this checker again. Then restart the service."
+            % upgrade_command(facts.get("manager") or "pip") if native is None else
+            "reinstall struct-sdk-native %s with your dependency manager on the same OS, architecture "
+            "and Python as production (%s), then run this checker again: it should show a compiled wheel. "
+            "Then restart the service." % (native, _native_reinstall(native)))
         if too_old:
             return _result(
                 "native_unavailable", "confirmed", reason,
@@ -757,11 +802,13 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
     # 3. Codes reported by Struct for a running process.
     key = facts.get("key")
     unknown_sdk = version_key(sdk) is None
-    if unknown_sdk and reported in ("client_not_approved", "invalid_plan"):
+    unknown_native = native is not None and version_key(native) is None
+    if (unknown_sdk and reported in ("client_not_approved", "invalid_plan")) or (unknown_native and reported == "invalid_plan"):
+        package, version = ("struct-sdk", sdk) if unknown_sdk else ("struct-sdk-native", native)
         return _result(
-            "undetermined", "possible", "%s; struct-sdk version %s" % (reported, sdk),
-            "The installed struct-sdk reports version %s, which isn't a valid version, so the checker can't "
-            "tell whether it is current. Struct refuses a client version it can't read." % sdk,
+            "undetermined", "possible", "%s; %s version %s" % (reported, package, version),
+            "The installed %s reports version %s, which isn't a valid version, so the checker can't "
+            "tell whether the package pair is current or explains %s." % (package, version, reported),
             "Reinstall struct-sdk from the package index with your dependency manager (%s), restart the "
             "service, and run this checker again." % upgrade_command(facts.get("manager") or "pip"),
         )
