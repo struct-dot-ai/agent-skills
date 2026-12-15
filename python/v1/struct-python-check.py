@@ -137,11 +137,11 @@ def clean(text: str, limit: int = 300) -> str:
 # --- Versions -------------------------------------------------------------------------------
 
 _VERSION = re.compile(
-    r"^v?(?:(\d+)!)?(\d+(?:\.\d+)*)(?:[-_.]?(a|b|rc|alpha|beta|c)[-_.]?(\d*))?"
+    r"^v?(?:(\d+)!)?(\d+(?:\.\d+)*)(?:[-_.]?(alpha|beta|preview|pre|a|b|rc|c)[-_.]?(\d*))?"
     r"(?:[-_.]?(?:post|rev|r)[-_.]?(\d*)|-(\d+))?(?:[-_.]?dev[-_.]?(\d*))?(?:\+([a-z0-9]+(?:[-_.][a-z0-9]+)*))?$",
     re.IGNORECASE,
 )
-_PRE = {"a": 0, "alpha": 0, "b": 1, "beta": 1, "c": 2, "rc": 2}
+_PRE = {"a": 0, "alpha": 0, "b": 1, "beta": 1, "c": 2, "rc": 2, "pre": 2, "preview": 2}
 
 # (release, pre-release, post-release, dev-release, local label, epoch) of one PEP 440 version.
 Parsed = Tuple[Tuple[int, ...], Optional[Tuple[int, int]], Optional[int], Optional[int], Optional[str], int]
@@ -711,8 +711,8 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
     if import_error:
         return _result(
             "import_incompatible", "confirmed", import_error,
-            "import struct_sdk fails with this error. The installed versions match what struct-sdk "
-            "requires, so the checker can't name the cause.",
+            "import struct_sdk fails with this error. The checker can't name the cause from the "
+            "installed package metadata.",
             _upgrade(facts) if behind else
             "Reinstall struct-sdk in a clean environment with your dependency manager. If the same "
             "error remains, report it to Struct with this checker's --json output.",
