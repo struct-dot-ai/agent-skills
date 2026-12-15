@@ -764,7 +764,15 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
         else:
             why = "struct-sdk-native %s is installed but its compiled module did not load (%s)." % (native, reason)
         too_old, unknown = (None, None) if native is None else _wheel_runtime(facts.get("python") or {})
-        if native is not None and not _command_safe(native) and not too_old:
+        if too_old:
+            return _result(
+                "native_unavailable", "confirmed", reason,
+                why + " %s, so no compiled wheel fits it and reinstalling picks the fallback again. "
+                "Telemetry still works." % too_old[0],
+                "To capture Observations, build and run the service on %s, reinstall its dependencies "
+                "there, and run this checker again to confirm a compiled wheel." % too_old[1],
+            )
+        if native is not None and not _command_safe(native):
             return _result(
                 "undetermined", "possible", "struct-sdk-native version %s" % native,
                 why + " Its version isn't a valid version, so the checker can't name a matching reinstall.",
@@ -778,14 +786,6 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
             "reinstall struct-sdk-native %s with your dependency manager on the same OS, architecture "
             "and Python as production (%s), then run this checker again: it should show a compiled wheel. "
             "Then restart the service." % (native, _native_reinstall(native)))
-        if too_old:
-            return _result(
-                "native_unavailable", "confirmed", reason,
-                why + " %s, so no compiled wheel fits it and reinstalling picks the fallback again. "
-                "Telemetry still works." % too_old[0],
-                "To capture Observations, build and run the service on %s, reinstall its dependencies "
-                "there, and run this checker again to confirm a compiled wheel." % too_old[1],
-            )
         return _result(
             "native_unavailable", "confirmed" if capture else "likely", reason, why,
             ("If %s, no compiled wheel fits and reinstalling picks the fallback again: move to %s first. "
@@ -941,8 +941,20 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
 # --- Output ---------------------------------------------------------------------------------
 
 
+def _redacted(value: Any) -> Any:
+    """An output copy: in every string, whitespace collapsed and file paths and key-shaped text
+    replaced, with nothing cut. Diagnosis reads the original values."""
+    if isinstance(value, str):
+        return _SECRET.sub("<redacted>", _PATH.sub("<path>", " ".join(value.split())))
+    if isinstance(value, dict):
+        return {key: _redacted(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_redacted(item) for item in value]
+    return value
+
+
 def report(facts: Dict[str, Any], diagnosis: Dict[str, Any]) -> Dict[str, Any]:
-    return {"checker_version": CHECKER_VERSION, **diagnosis, "facts": facts}
+    return _redacted({"checker_version": CHECKER_VERSION, **diagnosis, "facts": facts})
 
 
 def text(result: Dict[str, Any]) -> str:
