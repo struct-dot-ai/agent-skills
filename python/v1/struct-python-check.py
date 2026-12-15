@@ -117,6 +117,12 @@ _PROBE = r'''
 import json, re, sys
 sys.path[:] = json.loads(sys.argv[1])
 out = {}
+def bounded(text):
+    # At most 4,000 characters and 8,000 bytes once escaped, so two errors fit the 64 KiB tail read back.
+    text = text[:4000]
+    while len(json.dumps(text)) > 8000:
+        text = text[:len(text) // 2]
+    return text
 def fits(value, pattern):
     return value if isinstance(value, str) and len(value) <= 200 and re.fullmatch(pattern, value) else None
 def describe(e):
@@ -146,7 +152,7 @@ def describe(e):
     return {"type": fits(type(e).__name__, r"[A-Za-z_][A-Za-z0-9_]*"), "category": category,
             "module": fits(found.group(2) if found else module, r"[A-Za-z_][A-Za-z0-9_.]*"),
             "name": fits(found.group(1) if found else None, r"[A-Za-z_][A-Za-z0-9_]*"),
-            "errno": errno if isinstance(errno, int) else None, "text": ("%s: %s" % (type(e).__name__, text))[:4000]}
+            "errno": errno if isinstance(errno, int) else None, "text": bounded("%s: %s" % (type(e).__name__, text))}
 try:
     from struct_sdk_native import capability_report
     r = capability_report()
@@ -905,11 +911,11 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
             if installed is None and any(e.startswith(name + ":") for e in facts.get("metadata_errors") or []):
                 unchecked.append("%s %s%s (its metadata could not be read)" % (name, specifier or "(any version)", by))
                 continue
-            met = None if installed is None else (satisfies(installed, specifier) if specifier else True)
+            met = None if installed is None else satisfies(installed, specifier)
             if installed is None or met is False:
                 unmet.append("%s %s%s (installed: %s)" % (name, specifier or "(any version)", by, installed or "missing"))
             elif met is None:
-                unchecked.append("%s %s%s" % (name, specifier, by))
+                unchecked.append("%s %s%s" % (name, specifier or "(any version)", by))
     if unmet:
         return _result(
             "import_incompatible", "confirmed" if import_error else "likely", import_error,
