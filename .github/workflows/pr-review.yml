@@ -338,13 +338,12 @@ jobs:
             **How this review bot works**
             A human with current write, maintain or admin permission can request
             this review by starting a PR conversation comment with `/review`.
-            Bots can request reviews only for same-repository changes.
-            After you exit, a
-            later step posts your JSON as a GitHub review. It APPROVEs when
-            there are no WARNING or ERROR findings (INFO comments still approve
-            and are posted on that review), unless the diff is over the size
-            limit for automated approval or the PR comes from a fork or an
-            outside contributor. Every path here is listed in
+            Bots can request reviews only for same-repository changes. After you
+            exit, a later step posts your JSON as a GitHub review. It APPROVEs
+            when there are no WARNING or ERROR findings (INFO comments still
+            approve and are posted on that review), unless the diff is over the
+            size limit for automated approval or the PR comes from a fork or an
+            author without current write access. Every path here is listed in
             `.github/CODEOWNERS`, so a human code owner must approve before
             merge whatever you say; GitHub enforces that, not you. You cannot
             post comments, create reviews, or edit checks yourself.
@@ -401,10 +400,13 @@ jobs:
             fetched from elsewhere; secrets, internal hostnames or real customer or
             tenant names; and claims about Struct that are not true.
 
-            This repository has no CI. There are no test or lint commands; review is
-            the only automated check, so state in findings what a human must try by
-            hand (for example, install the skill in a coding agent and run the
-            described task) when a skill's behavior changes.
+            This repository has no CI. For workflow changes,
+            `.github/tests/review.cjs` runs local mocked checks
+            (`node .github/tests/review.cjs`). There are no automated tests for
+            skills; review is the only automated check, so state in findings
+            what a human must try by hand (for example, install the skill in a
+            coding agent and run the described task) when a skill's behavior
+            changes.
 
             **Live verification**
             A PR that changes behavior must show the change running for real, or
@@ -1075,9 +1077,10 @@ jobs:
             // Public-repository rule: the bot approves only PRs whose head
             // branch is in this repository and whose author currently has
             // write, maintain or admin access or is a bot on this repository.
-            // A fork or outside contributor's PR gets the same findings as a
-            // COMMENT, because its content could have been written to steer
-            // the reviewer. Read fresh from the API, not from the trigger.
+            // A PR from a fork or from an author without current write access
+            // gets the same findings as a COMMENT, because its content could
+            // have been written to steer the reviewer. Read fresh from the API,
+            // not from the trigger.
             const { data: pull } = await github.rest.pulls.get({
               owner,
               repo,
@@ -1089,6 +1092,7 @@ jobs:
             const authorIsBot = Boolean(pull.user && pull.user.type === 'Bot');
             // Check the author's current access independently of the requester.
             const authorHasWrite = async () => {
+              if (!pull.user || !pull.user.login) return false;
               try {
                 const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
                   owner,
@@ -1108,7 +1112,7 @@ jobs:
 
             if (canApprove && !authorTrusted) {
               await postCommentReview(
-                `${reviewBody}\n\n----\n\nNo blocking findings, but this PR ${sameRepo ? 'is from an outside contributor' : 'comes from a fork'}, so the bot does not approve it. A maintainer must review and approve it.`
+                `${reviewBody}\n\n----\n\nNo blocking findings, but this PR ${sameRepo ? 'is from an author without current write access' : 'comes from a fork'}, so the bot does not approve it. A maintainer must review and approve it.`
               );
             } else if (canApprove && tooBig) {
               await postCommentReview(

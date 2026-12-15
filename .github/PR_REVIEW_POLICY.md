@@ -41,12 +41,12 @@ all of these hold:
 - at most 1,000 lines changed (additions plus deletions; files inside any
   `docs/` folder do not count);
 - the PR's latest commit is still the one it reviewed;
-- the PR's branch is in this repository, and its author has write
-  access or is a bot that pushed that branch.
+- the PR's branch is in this repository, and its author currently has write,
+  maintain or admin permission, or is a bot that pushed that branch.
 
-Otherwise it posts the same findings as a comment. A fork or an outside
-contributor's PR therefore never gets a bot approval, because its content could
-have been written to steer the reviewer.
+Otherwise it posts the same findings as a comment. A PR from a fork or from an
+author without current write access therefore never gets a bot approval, because
+its content could have been written to steer the reviewer.
 
 **The bot's approval is never enough to merge.** The `main` ruleset requires a
 code-owner review, `CODEOWNERS` assigns every path to human maintainers, and
@@ -68,9 +68,12 @@ shows credentials, tokens or real customer data. For changes to documentation,
 tests, comments or formatting only, write
 `Live verification: not needed — <reason>`.
 
-This repository has no CI. Live verification for a skill change is installing
-the skill in a coding agent, running the task it describes, and showing what
-the agent did.
+This repository has no CI. For workflow changes, run
+`node .github/tests/review.cjs` locally and rehearse live GitHub event, token
+and App-posting behavior in an isolated public repository (see
+[`.github/releases/README.md`](./releases/README.md)). Live verification for a
+skill change is installing the skill in a coding agent, running the task it
+describes, and showing what the agent did.
 
 ## Safety in a public repository
 
@@ -90,8 +93,9 @@ the agent did.
   comments are text the model reads, and anyone can write them. Crafted text
   could make the reviewer miss a problem, write a misleading summary, or post an
   odd comment as the bot. It cannot reach secrets, the network or the
-  repository. The bot never approves a fork or outside contributor's PR, a
-  human code owner must approve every PR, and approvals are dismissed on push.
+  repository. The bot never approves a fork PR or a PR from an author without
+  current write access, a human code owner must approve every PR, and approvals
+  are dismissed on push.
   The reviewer is told to report instructions aimed at it as an ERROR.
 
 ## Setup and failures
