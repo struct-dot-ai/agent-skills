@@ -104,6 +104,7 @@ try:
 except BaseException as e:
     out["sdk_import"] = {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
 sys.stdout.write("\nSTRUCT-PYTHON-CHECK:" + json.dumps(out) + "\n")
+sys.stdout.flush()
 '''
 # How much of the probe's own output is read back, from the end.
 PROBE_OUTPUT_TAIL_BYTES = 64 * 1024
@@ -362,6 +363,8 @@ class _Tail(threading.Thread):
     def __init__(self, stream: Any) -> None:
         super().__init__(daemon=True)
         self.stream, self.kept = stream, b""
+        if stream is None:
+            raise ValueError("the import check has no output stream")
 
     def run(self) -> None:
         for chunk in iter(lambda: self.stream.read1(65536), b""):
@@ -370,6 +373,18 @@ class _Tail(threading.Thread):
     def text(self) -> str:
         self.join(5)
         return self.kept.decode("utf-8", "replace")
+
+
+def _end(child: "subprocess.Popen[bytes]") -> None:
+    """Stop the probe and anything it started: on POSIX its own session, so never the checker."""
+    if os.name == "posix":
+        try:
+            os.killpg(child.pid, 9)
+        except OSError:
+            pass
+    if child.poll() is None:
+        child.kill()
+    child.wait()
 
 
 def probe(paths: Optional[List[str]] = None) -> Dict[str, Any]:
@@ -384,21 +399,27 @@ def probe(paths: Optional[List[str]] = None) -> Dict[str, Any]:
             child = subprocess.Popen(
                 [sys.executable, "-I", "-S", "-c", _PROBE, json.dumps(search_path() if paths is None else paths)],
                 cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                start_new_session=os.name == "posix",
             )
-            out, err = _Tail(child.stdout), _Tail(child.stderr)
-            out.start()
-            err.start()
+            readers: List[_Tail] = []
+            code: Optional[int] = None
             try:
-                code = child.wait(timeout=PROBE_TIMEOUT_SECONDS)
-            except subprocess.TimeoutExpired:
-                child.kill()
-                child.wait()
-                return {"ran": False, "error": "the import check timed out after %d s" % PROBE_TIMEOUT_SECONDS}
-            finally:
-                stdout, stderr = out.text(), err.text()
                 for stream in (child.stdout, child.stderr):
-                    if stream is not None:
-                        stream.close()
+                    reader = _Tail(stream)
+                    reader.start()
+                    readers.append(reader)
+                try:
+                    code = child.wait(timeout=PROBE_TIMEOUT_SECONDS)
+                except subprocess.TimeoutExpired:
+                    pass
+            finally:
+                _end(child)
+                stdout, stderr = (reader.text() for reader in readers) if len(readers) == 2 else ("", "")
+                for reader in readers:
+                    if not reader.is_alive():
+                        reader.stream.close()
+            if code is None:
+                return {"ran": False, "error": "the import check timed out after %d s" % PROBE_TIMEOUT_SECONDS}
     except Exception as error:
         return {"ran": False, "error": clean("%s: %s" % (type(error).__name__, error))}
     for line in reversed(stdout.splitlines()):
@@ -410,6 +431,10 @@ def probe(paths: Optional[List[str]] = None) -> Dict[str, Any]:
             for part in found.values():
                 if isinstance(part, dict) and part.get("error"):
                     part["error"] = clean(part["error"])
+            if code != 0 and (found.get("sdk_import") or {}).get("ok") is not False:
+                last = (stderr.strip().splitlines() or ["no output"])[-1]
+                return {"ran": False, "error": clean(
+                    "the import check reported its result, then exited with status %d: %s" % (code, last))}
             found["ran"] = True
             return found
     last = (stderr.strip().splitlines() or ["no output"])[-1]
@@ -558,11 +583,14 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
             continue
         name, specifier = parsed
         installed = packages.get(name)
-        if name not in packages or not specifier:
+        if name not in packages:
             continue
-        met = None if installed is None else satisfies(installed, specifier)
+        if installed is None and any(e.startswith(name + ":") for e in facts.get("metadata_errors") or []):
+            unchecked.append("%s %s (its metadata could not be read)" % (name, specifier or "(any version)"))
+            continue
+        met = None if installed is None else (satisfies(installed, specifier) if specifier else True)
         if installed is None or met is False:
-            unmet.append("%s %s (installed: %s)" % (name, specifier, installed or "missing"))
+            unmet.append("%s %s (installed: %s)" % (name, specifier or "(any version)", installed or "missing"))
         elif met is None:
             unchecked.append("%s %s" % (name, specifier))
     if unmet:
@@ -646,10 +674,9 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
             )
         return _result(
             "native_unavailable", "confirmed" if capture else "likely", reason, why,
-            _upgrade(facts) if behind else
             ("If %s, no compiled wheel fits and reinstalling picks the fallback again: move to %s first. "
-             "Otherwise, %s" % (unknown[0], unknown[1], reinstall)) if unknown else
-            reinstall[0].upper() + reinstall[1:],
+             "Otherwise: " % unknown if unknown else "")
+            + (_upgrade(facts) if behind else reinstall[0].upper() + reinstall[1:]),
         )
     if capture.get("error"):
         return _result(
