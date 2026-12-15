@@ -48,7 +48,9 @@ def _skip_startup_hook() -> None:
         return
     environ = dict(os.environ)
     environ["PYTHONPATH"] = os.pathsep.join(
-        entry for entry in environ.get("PYTHONPATH", "").split(os.pathsep) if entry and not _is_hook_dir(entry))
+        entry or os.curdir
+        for entry in (environ["PYTHONPATH"].split(os.pathsep) if environ.get("PYTHONPATH") else [])
+        if not _is_hook_dir(entry))
     inert = environ.get("OTEL_PYTHON_DISTRO") == "none" and environ.get("OTEL_PYTHON_CONFIGURATOR") == "none"
     environ[_RESTARTED] = "inert" if inert else "ran"
     argv = list(getattr(sys, "orig_argv", None) or [sys.executable] + sys.argv)
@@ -255,7 +257,10 @@ def normalize(name: str) -> str:
 def _installed(name: str, errors: List[str]) -> Optional[str]:
     """The installed version; None when absent. A distribution that can't be read is an error."""
     try:
-        return metadata.version(name)
+        version = (metadata.distribution(name).metadata.get_all("Version") or [""])[0]
+        if not str(version).strip():
+            raise ValueError("installed distribution has no Version metadata")
+        return str(version).strip()
     except metadata.PackageNotFoundError:
         return None
     except Exception as error:
@@ -614,6 +619,15 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
                    "module. struct-sdk-native %s has compiled wheels for this interpreter only if "
                    "the installer could pick one: glibc 2.28+ or musl 1.2+ on Linux, macOS 11+."
                    % (native, native))
+        elif reason == "adapter_unavailable":
+            return _result(
+                "native_unavailable", "confirmed", reason,
+                "The compiled struct-sdk-native %s module loaded, but its check of this interpreter's "
+                "internal layout failed (adapter_unavailable), so capture is off. Telemetry still works."
+                % (capture.get("native_version") or native),
+                "Run this checker again. If adapter_unavailable remains, report it to Struct with this "
+                "checker's --json output, which includes the interpreter's version and build.",
+            )
         else:
             why = "struct-sdk-native %s is installed but its compiled module did not load (%s)." % (native, reason)
         reinstall = (
