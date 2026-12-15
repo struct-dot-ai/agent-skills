@@ -139,7 +139,7 @@ def describe(e):
     module = getattr(e, "name", None) if isinstance(e, ImportError) else None
     errno = getattr(e, "errno", None) if isinstance(e, OSError) else None
     return {"type": type(e).__name__, "category": category, "module": found.group(2) if found else module,
-            "name": found.group(1) if found else None, "errno": errno, "text": "%s: %s" % (type(e).__name__, text)}
+            "name": found.group(1) if found else None, "errno": errno, "text": ("%s: %s" % (type(e).__name__, text))[:4000]}
 try:
     from struct_sdk_native import capability_report
     r = capability_report()
@@ -346,7 +346,8 @@ def parse_requirement(text: str) -> Optional[Tuple[str, str]]:
     """(name, specifier) for an unconditional requirement, ignoring requested extras.
 
     None for one with a marker or a direct reference (`name @ url`), which is never reported. A
-    specifier with characters no version specifier has is "unreadable", which no version satisfies or fails.
+    specifier with a clause that isn't an operator and a PEP 440 version (or `==`/`!=` wildcard) is
+    "unreadable", which no version satisfies or fails.
     """
     if ";" in text or "@" in text:
         return None
@@ -354,7 +355,17 @@ def parse_requirement(text: str) -> Optional[Tuple[str, str]]:
     if match is None:
         return None
     specifier = re.sub(r"\s+", "", match.group(2))
-    return normalize(match.group(1)), specifier if re.fullmatch(r"[A-Za-z0-9.*+!_=<>~,-]*", specifier) else UNREADABLE
+    return normalize(match.group(1)), specifier if all(map(_readable_clause, filter(None, specifier.split(",")))) else UNREADABLE
+
+
+def _readable_clause(clause: str) -> bool:
+    match = re.fullmatch(r"(===|~=|==|!=|<=|>=|<|>)(.+)", clause)
+    if match is None:
+        return False
+    op, bound = match.groups()
+    if bound.endswith(".*"):
+        return op in ("==", "!=") and re.fullmatch(r"(?:\d+!)?\d+(?:\.\d+)*", bound[:-2]) is not None
+    return _command_safe(bound)
 
 
 def requirement_text(parsed: Tuple[str, str]) -> str:
@@ -1214,17 +1225,20 @@ def text(result: Dict[str, Any]) -> str:
             "and may have started an SDK that contacted Struct; the checker restarted without it. Next time, "
             "start the checker with OTEL_PYTHON_DISTRO=none OTEL_PYTHON_CONFIGURATOR=none.")
     if "error_text" in facts:
-        lines += ["", "Error text, as raised (--include-error-text). It may contain file paths and names; "
-                      "review it before sharing:"]
+        lines += ["", "Error text, as raised (--include-error-text). It may contain file paths, names or "
+                      "keys; review it before sharing:"]
         lines += ["  %s: %s" % (where, message) for where, message in sorted(facts["error_text"].items())] or ["  (none)"]
     return "\n".join(lines)
 
 
 class _Parser(argparse.ArgumentParser):
     def error(self, message: str) -> "NoReturn":
-        """A usage error that names the argument and the problem, never the value given."""
+        """A usage error that names the argument and the problem, never the value given: the text
+        before the first `: ` (and for an argument, its problem up to any quoted value)."""
         parts = message.split(": ")
-        super().error(": ".join(parts[:2] if message.startswith("argument ") else parts[:1]))
+        if message.startswith("argument ") and len(parts) > 1:
+            parts = [parts[0], parts[1].split("'")[0].split('"')[0].strip()]
+        super().error(": ".join(part for part in parts[:2 if message.startswith("argument ") else 1] if part))
 
 
 def main(argv: Optional[List[str]] = None) -> int:
