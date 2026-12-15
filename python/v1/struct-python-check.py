@@ -4,8 +4,10 @@
 Run it with the application's own interpreter, for example `uv run python struct-python-check.py`
 or `python struct-python-check.py` inside the container. It reads installed package metadata, which
 works even when `import struct_sdk` fails, and tries that import and the native capability report
-in a short-lived child process so the original error is kept. It makes no network call, never
-calls `struct.init()`, and prints no key, payload or file path.
+in a short-lived child process. It makes no network call, never calls `struct.init()`, and prints
+no key or payload. Errors are reported as their type, a fixed category and fields the checker parses
+itself (a module name, an errno); their own text, which may contain file paths, is printed only with
+--include-error-text.
 
 Exit status: 0 when the verdict is `ready`, 1 when it names a problem or can't decide, 2 for a usage
 error. Only the Python standard library is used, and Python 3.8 or later runs it.
@@ -109,28 +111,47 @@ PROBE_TIMEOUT_SECONDS = 60
 _MARK = "STRUCT-PYTHON-CHECK:"
 
 _PROBE = r'''
-import json, sys
+import json, re, sys
 sys.path[:] = json.loads(sys.argv[1])
 out = {}
-def error_text(e):
-    message = str(e)
-    for name in ("filename", "filename2", "path"):
-        value = getattr(e, name, None)
-        if isinstance(value, str) and value:
-            message = message.replace(repr(value), "'<path>'").replace(value, "<path>")
-    return "%s: %s" % (type(e).__name__, message)
+def describe(e):
+    text = str(e)
+    low = text.lower()
+    if isinstance(e, ModuleNotFoundError):
+        category = "missing_module"
+    elif any(s in low for s in ("undefined symbol", "symbol not found", "procedure could not be found")):
+        category = "symbol_missing"
+    elif any(s in low for s in ("wrong elf class", "invalid elf header", "incompatible architecture",
+                                "not a valid win32 application", "exec format error", "glibc_", "mach-o")):
+        category = "abi_mismatch"
+    elif isinstance(e, ImportError) and "cannot import name" in low:
+        category = "missing_name"
+    elif any(s in low for s in ("shared object", "dlopen", "dll load failed", "image not found",
+                                "could not find module", "error loading", "cannot load library")):
+        category = "native_load_failed"
+    elif isinstance(e, OSError):
+        category = "os_error"
+    elif isinstance(e, ImportError):
+        category = "import_failed"
+    else:
+        category = "raised"
+    found = re.search(r"cannot import name '([^']*)' from '([^']*)'", text)
+    module = getattr(e, "name", None) if isinstance(e, ImportError) else None
+    errno = getattr(e, "errno", None) if isinstance(e, OSError) else None
+    return {"type": type(e).__name__, "category": category, "module": found.group(2) if found else module,
+            "name": found.group(1) if found else None, "errno": errno, "text": "%s: %s" % (type(e).__name__, text)}
 try:
     from struct_sdk_native import capability_report
     r = capability_report()
     out["capture"] = {"available": bool(r.available), "reason": r.reason,
                       "native_version": r.native_version}
 except BaseException as e:
-    out["capture"] = {"error": error_text(e)}
+    out["capture"] = {"error": describe(e)}
 try:
     import struct_sdk
     out["sdk_import"] = {"ok": True}
 except BaseException as e:
-    out["sdk_import"] = {"ok": False, "error": error_text(e)}
+    out["sdk_import"] = {"ok": False, "error": describe(e)}
 else:
     # Whether struct_sdk came from the installed distribution; only the answer is reported, no path.
     try:
@@ -152,56 +173,48 @@ sys.stdout.flush()
 # How much of the probe's own output is read back, from the end.
 PROBE_OUTPUT_TAIL_BYTES = 64 * 1024
 
-# A path a quote or parentheses delimit, whatever it contains (spaces, an apostrophe inside a word,
-# one level of parentheses), and a quoted relative path ('Example Customer/config.json'); then any
-# other path, absolute or relative ("O'Brien/native.so"; from the start of the text, a colon-separated
-# field or parentheses, with spaces: "OSError: Example Customer/native.so: cannot open",
-# "dlopen(Example Customer/native.so, 0x0006)"): segments after a separator, with an apostrophe inside a word, where words after a
-# space belong to the path only when another separator follows them
-# ("/srv/O'Brien Corp (Acme)/app.py") or a later word ends in a Python or library file extension
-# ("/opt/Example Client.so: undefined symbol").
-_DELIMITED_PATH = re.compile(
-    r"""'(?:[A-Za-z]:)?[\\/](?:[^'\n]|'(?=[^\s,;:)\]'"]))*'|"(?:[A-Za-z]:)?[\\/](?:[^"\n]|"(?=[^\s,;:)\]'"]))*"|\((?:[A-Za-z]:)?[\\/](?:[^()\n]|\([^()\n]*\))*\)"""
-    r"""|(?<!\w)'(?=(?:[^'\n]|'(?=\w))*[\\/])(?:[^'\n]|'(?=\w))*'(?!\w)|(?<!\w)"(?=[^"\n]*[\\/])[^"\n]*"(?!\w)""")
-# A word of a path and a path segment; either may hold balanced parentheses ("Example(Customer)").
-_WORD = r"""(?:[^\s'"()<>,;:\\/]|\([^\s'"()<>,;:\\/]*\))+(?:'(?:[^\s'"()<>,;:\\/]|\([^\s'"()<>,;:\\/]*\))+)*"""
-_SEGMENT = r"""(?:[^\s'"()<>,;]|\([^\s'"()<>,;]*\))+(?:'(?:[^\s'"()<>,;]|\([^\s'"()<>,;]*\))+)*"""
-_PATH = re.compile(
-    r"""(?:[A-Za-z]:|(?:(?:^|(?<=: )|(?<=\())%s(?:\s+%s)*|%s)(?=[\\/][^\s'"()<>,;\\/]))?""" % (_WORD, _WORD, _WORD)
-    + r"""(?:[\\/]%s(?:(?:\s+[^\s"<>,;\\/]+)+(?=[\\/])""" % _SEGMENT
-    + r"""|(?:\s+[^\s"<>,;:\\/]+)*?\s+[^\s"<>,;:\\/]+\.(?i:so(?:\.\d+)*|pyd|dll|dylib|pyc?|pth|whl|egg|zip|json|toml|cfg|ini|txt|exe)(?=$|[\s:,;)'"]))?)+""")
-# A native library's file name without a directory, as loaders report it: quoted ('Example Client.so'),
-# from the start of the text, a colon-separated field or parentheses, with spaces
-# ("OSError: Example Client.so: cannot open"), or one word ("ExampleClient.so: cannot open").
-_LIBRARY = r"(?i:so(?:\.\d+)*|pyd|dll|dylib)"
-_FILE_NAME = re.compile(
-    r"""(?<!\w)'(?:[^'\n]|'(?=\w))*?\.%s'(?!\w)|(?<!\w)"[^"\n]*?\.%s"(?!\w)""" % (_LIBRARY, _LIBRARY)
-    + r"""|(?:(?:^|(?<=: )|(?<=\())%s(?:\s+%s)*?|(?<![^\s=])%s)\.%s(?=$|[\s:,;)])""" % (_WORD, _WORD, _WORD, _LIBRARY))
-_SECRET = re.compile(r"\b(?:pk|sk)-[A-Za-z0-9._~+/=-]{6,}")
+_CATEGORIES = ("missing_module", "missing_name", "symbol_missing", "abi_mismatch", "native_load_failed",
+               "os_error", "import_failed", "raised", "metadata_unreadable", "probe_failed")
+_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,99}")
+_MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
+_TAG = re.compile(r"[A-Za-z0-9_.]+-[A-Za-z0-9_.]+-[A-Za-z0-9_.]+")
 
 
-def _error_text(error: BaseException) -> str:
-    """`Type: message`, with the file names the exception itself names replaced by <path>."""
-    message = str(error)
-    for name in ("filename", "filename2", "path"):
-        value = getattr(error, name, None)
-        if isinstance(value, str) and value:
-            message = message.replace(repr(value), "'<path>'").replace(value, "<path>")
-    return "%s: %s" % (type(error).__name__, message)
+def _safe(pattern: "re.Pattern[str]", value: Any) -> Optional[str]:
+    """`value` when it is a string the pattern matches whole and at most 200 characters, else None."""
+    return value if isinstance(value, str) and len(value) <= 200 and pattern.fullmatch(value) else None
 
 
-def clean(text: str, limit: int = 300) -> str:
-    """An error message without file paths or anything shaped like a Struct key."""
-    text = _scrub(text)
-    return text if len(text) <= limit else text[: limit - 3] + "..."
+def _error(found: Any, raw: Dict[str, str], where: str) -> Dict[str, Any]:
+    """An error reported as its type, a fixed category and fields parsed from it, never its text.
+
+    The text goes to `raw` under `where`; only --include-error-text prints it.
+    """
+    found = found if isinstance(found, dict) else {}
+    if isinstance(found.get("text"), str):
+        raw[where] = found["text"]
+    category = found.get("category") if found.get("category") in _CATEGORIES else "raised"
+    errno = found.get("errno")
+    error = {
+        "type": _safe(_IDENTIFIER, found.get("type")) or "Exception",
+        "category": category,
+        "module": _safe(_MODULE, found.get("module")),
+        "name": _safe(_IDENTIFIER, found.get("name")),
+        "errno": errno if isinstance(errno, int) and not isinstance(errno, bool) else None,
+    }
+    details = [part for part in (
+        error["name"] and error["module"] and "%s from %s" % (error["name"], error["module"]),
+        not (error["name"] and error["module"]) and error["module"],
+        error["errno"] is not None and "errno %d" % error["errno"]) if part]
+    error["summary"] = "%s (%s%s)" % (error["type"], category, ": " + ", ".join(details) if details else "")
+    return error
 
 
-def _scrub(text: str) -> str:
-    """Whitespace collapsed, file paths replaced with <path> and key-shaped text with <redacted>."""
-    text = _DELIMITED_PATH.sub(lambda found: found.group(0)[0] + "<path>" + found.group(0)[-1], " ".join(text.split()))
-    text = _FILE_NAME.sub(lambda found: found.group(0)[0] + "<path>" + found.group(0)[-1]
-                          if found.group(0)[0] in "'\"" else "<path>", _PATH.sub("<path>", text))
-    return _SECRET.sub("<redacted>", text)
+def _exception(error: BaseException, category: str, raw: Dict[str, str], where: str) -> Dict[str, Any]:
+    """`_error` for an exception raised in this process."""
+    errno = getattr(error, "errno", None) if isinstance(error, OSError) else None
+    return _error({"type": type(error).__name__, "category": category, "errno": errno,
+                   "text": "%s: %s" % (type(error).__name__, error)}, raw, where)
 
 
 # --- Versions -------------------------------------------------------------------------------
@@ -332,14 +345,16 @@ def satisfies(version: str, specifier: str) -> Optional[bool]:
 def parse_requirement(text: str) -> Optional[Tuple[str, str]]:
     """(name, specifier) for an unconditional requirement, ignoring requested extras.
 
-    None for one with a marker or a direct reference (`name @ url`), which is never reported.
+    None for one with a marker or a direct reference (`name @ url`), which is never reported. A
+    specifier with characters no version specifier has is "unreadable", which no version satisfies or fails.
     """
     if ";" in text or "@" in text:
         return None
     match = re.match(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*\(?([^)]*)\)?\s*$", text)
     if match is None:
         return None
-    return normalize(match.group(1)), match.group(2).replace(" ", "")
+    specifier = match.group(2).replace(" ", "")
+    return normalize(match.group(1)), specifier if re.fullmatch(r"[A-Za-z0-9.*+!_=<>~,-]*", specifier) else UNREADABLE
 
 
 def normalize(name: str) -> str:
@@ -349,17 +364,30 @@ def normalize(name: str) -> str:
 # --- Facts ----------------------------------------------------------------------------------
 
 
-def _installed(name: str, errors: List[str]) -> Optional[str]:
-    """The installed version; None when absent. A distribution that can't be read is an error."""
+UNREADABLE = "unreadable"
+
+
+def shown_version(version: Any) -> Optional[str]:
+    """A version as the checker reports it: a PEP 440 version made of version characters only, else
+    "unreadable"; None stays None."""
+    if version is None:
+        return None
+    text = str(version).strip()
+    return text if _command_safe(text) else UNREADABLE
+
+
+def _installed(name: str, errors: List[str], raw: Dict[str, str]) -> Optional[str]:
+    """The installed version (see `shown_version`); None when absent. A distribution that can't be
+    read is an error."""
     try:
         version = (metadata.distribution(name).metadata.get_all("Version") or [""])[0]
         if not str(version).strip():
             raise ValueError("installed distribution has no Version metadata")
-        return str(version).strip()
+        return shown_version(version)
     except metadata.PackageNotFoundError:
         return None
     except Exception as error:
-        errors.append(clean("%s: %s" % (name, _error_text(error))))
+        errors.append("%s: %s" % (name, _exception(error, "metadata_unreadable", raw, name)["summary"]))
         return None
 
 
@@ -368,17 +396,18 @@ def _wheel_tags(name: str) -> List[str]:
         text = metadata.distribution(name).read_text("WHEEL") or ""
     except Exception:
         return []
-    return [line.split(":", 1)[1].strip() for line in text.splitlines() if line.startswith("Tag:")]
+    return [_safe(_TAG, line.split(":", 1)[1].strip()) or UNREADABLE for line in text.splitlines() if line.startswith("Tag:")]
 
 
-def _requires(name: str, errors: List[str]) -> Optional[List[str]]:
+def _requires(name: str, errors: List[str], raw: Dict[str, str]) -> Optional[List[str]]:
     """The distribution's Requires-Dist; None when it can't be read, which is recorded as an error."""
     try:
         return list(metadata.requires(name) or [])
     except metadata.PackageNotFoundError:
         return []
     except Exception as error:
-        errors.append(clean("%s requirements: %s" % (name, _error_text(error))))
+        where = "%s requirements" % name
+        errors.append("%s: %s" % (where, _exception(error, "metadata_unreadable", raw, where)["summary"]))
         return None
 
 
@@ -412,9 +441,18 @@ def _service(environ: Dict[str, str]) -> Dict[str, Optional[str]]:
     name = environ.get("OTEL_SERVICE_NAME") or attributes.get("service.name")
     environment = attributes.get("deployment.environment.name") or attributes.get("deployment.environment")
     return {
-        "name": clean(name, 100) if name else None,
-        "environment": clean(environment, 100) if environment else None,
+        "name": _identity(name),
+        "environment": _identity(environment),
     }
+
+
+def _identity(value: Optional[str]) -> Optional[str]:
+    """A service name or environment as reported: one plain token, never key-shaped, else "unreadable"."""
+    if not value:
+        return None
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:@+-]{0,99}", value) and not re.match(r"(?:pk|sk)-", value):
+        return value
+    return UNREADABLE
 
 
 def _observations_switch(environ: Dict[str, str]) -> Optional[str]:
@@ -447,7 +485,7 @@ def _import_finders() -> List[str]:
         if module in ("builtins", "_frozen_importlib", "_frozen_importlib_external", "importlib.machinery",
                       "_distutils_hack", "_virtualenv", "zipimport", "six"):
             continue
-        name = clean("%s.%s" % (module, getattr(kind, "__qualname__", kind.__name__)), 100)
+        name = _safe(_MODULE, "%s.%s" % (module, getattr(kind, "__qualname__", kind.__name__))) or UNREADABLE
         if name not in found:
             found.append(name)
     return found
@@ -526,7 +564,7 @@ def _arm() -> None:
         raise _Cancelled()
 
 
-def probe(paths: Optional[List[str]] = None) -> Dict[str, Any]:
+def probe(paths: Optional[List[str]] = None, raw: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """The import check; a SIGTERM or SIGINT while it runs stops the probe's process group and removes its
     directory first, then is handled as the handler the checker had before would handle it."""
     _CANCEL.update(armed=False, pending=None)
@@ -539,7 +577,7 @@ def probe(paths: Optional[List[str]] = None) -> Dict[str, Any]:
         pass
     found: Dict[str, Any] = {}
     try:
-        found = _probe(paths)
+        found = _probe(paths, {} if raw is None else raw)
     except _Cancelled:
         pass
     finally:
@@ -557,7 +595,7 @@ def probe(paths: Optional[List[str]] = None) -> Dict[str, Any]:
     return found
 
 
-def _probe(paths: Optional[List[str]] = None) -> Dict[str, Any]:
+def _probe(paths: Optional[List[str]], raw: Dict[str, str]) -> Dict[str, Any]:
     """Import the SDK and read the native capability report in an isolated child process.
 
     `-I -S` keeps the child's startup from reading `PYTHONPATH`, the user's site or any site
@@ -592,26 +630,51 @@ def _probe(paths: Optional[List[str]] = None) -> Dict[str, Any]:
                     if not reader.is_alive():
                         reader.stream.close()
             if code is None:
-                return {"ran": False, "error": "the import check timed out after %d s" % PROBE_TIMEOUT_SECONDS}
+                return {"ran": False, "category": "timeout",
+                        "error": "the import check timed out after %d s" % PROBE_TIMEOUT_SECONDS}
     except Exception as error:
-        return {"ran": False, "error": clean(_error_text(error))}
+        return {"ran": False, "category": "probe_failed",
+                "error": _exception(error, "probe_failed", raw, "probe")["summary"]}
+    last = (stderr.strip().splitlines() or ["no output"])[-1]
     for line in reversed(stdout.splitlines()):
         if line.startswith(_MARK):
             try:
                 found = json.loads(line[len(_MARK):])
             except ValueError:
                 break
-            for part in found.values():
-                if isinstance(part, dict) and part.get("error"):
-                    part["error"] = clean(part["error"])
+            if not isinstance(found, dict):
+                break
             if code != 0 and (found.get("sdk_import") or {}).get("ok") is not False:
-                last = (stderr.strip().splitlines() or ["no output"])[-1]
-                return {"ran": False, "error": clean(
-                    "the import check reported its result, then exited with status %d: %s" % (code, last))}
-            found["ran"] = True
-            return found
-    last = (stderr.strip().splitlines() or ["no output"])[-1]
-    return {"ran": False, "error": clean("the import check exited with status %d: %s" % (code, last))}
+                raw["probe"] = last
+                return {"ran": False, "category": "crashed",
+                        "error": "the import check reported its result, then exited with status %d" % code}
+            return {"ran": True, **_probe_result(found, raw)}
+    raw["probe"] = last
+    return {"ran": False, "category": "crashed", "error": "the import check exited with status %d" % code}
+
+
+def _probe_result(found: Dict[str, Any], raw: Dict[str, str]) -> Dict[str, Any]:
+    """The probe's report with only fields the checker parsed and checked; error text goes to `raw`."""
+    result: Dict[str, Any] = {}
+    capture: Dict[str, Any] = found["capture"] if isinstance(found.get("capture"), dict) else {}
+    if "error" in capture:
+        error = _error(capture["error"], raw, "capture")
+        result["capture"] = {"error": error.pop("summary"), "detail": error}
+    elif capture:
+        result["capture"] = {
+            "available": capture.get("available") is True,
+            "reason": _safe(_IDENTIFIER, capture.get("reason")) or (None if capture.get("reason") is None else UNREADABLE),
+            "native_version": shown_version(capture.get("native_version")),
+        }
+    sdk_import: Dict[str, Any] = found["sdk_import"] if isinstance(found.get("sdk_import"), dict) else {}
+    if sdk_import.get("ok") is True:
+        result["sdk_import"] = {"ok": True}
+    elif sdk_import:
+        error = _error(sdk_import.get("error"), raw, "sdk_import")
+        result["sdk_import"] = {"ok": False, "error": error.pop("summary"), "detail": error}
+    if "sdk_origin" in found:
+        result["sdk_origin"] = found["sdk_origin"] if found["sdk_origin"] in ("installed", "other") else "unknown"
+    return result
 
 
 def collect(run_probe: bool = True, environ: Optional[Dict[str, str]] = None,
@@ -619,11 +682,12 @@ def collect(run_probe: bool = True, environ: Optional[Dict[str, str]] = None,
     environ = dict(os.environ if environ is None else environ)
     free_threaded = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
     errors: List[str] = []
-    packages = {name: _installed(name, errors) for name in PACKAGES}
-    raw = _requires("struct-sdk", errors)
+    texts: Dict[str, str] = {}
+    packages = {name: _installed(name, errors, texts) for name in PACKAGES}
+    raw = _requires("struct-sdk", errors, texts)
     requires = None if raw is None else [parse_requirement(r) for r in raw]
     dependencies = {
-        parsed[0]: _installed(parsed[0], errors)
+        parsed[0]: _installed(parsed[0], errors, texts)
         for parsed in requires or [] if parsed and parsed[0] not in packages
     }
     # OpenTelemetry's own packages pin each other exactly; their requirements are checked too.
@@ -634,15 +698,15 @@ def collect(run_probe: bool = True, environ: Optional[Dict[str, str]] = None,
         if name in otel_requires:
             continue
         if name not in packages and name not in dependencies:
-            dependencies[name] = _installed(name, errors)
+            dependencies[name] = _installed(name, errors, texts)
         if (packages.get(name) if name in packages else dependencies.get(name)) is None:
             continue
-        raw_otel = _requires(name, errors)
+        raw_otel = _requires(name, errors, texts)
         parsed_otel = None if raw_otel is None else [p for p in map(parse_requirement, raw_otel) if p]
         otel_requires[name] = None if parsed_otel is None else ["%s%s" % p for p in parsed_otel]
         for required, _ in parsed_otel or []:
             if required not in packages and required not in dependencies:
-                dependencies[required] = _installed(required, errors)
+                dependencies[required] = _installed(required, errors, texts)
             if required.startswith("opentelemetry-"):
                 pending.append(required)
     return {
@@ -655,7 +719,7 @@ def collect(run_probe: bool = True, environ: Optional[Dict[str, str]] = None,
             "platform": sys.platform,
             "machine": platform.machine(),
             "libc": _libc(),
-            "macos": (platform.mac_ver()[0] or None) if sys.platform == "darwin" else None,
+            "macos": _safe(re.compile(r"\d+(?:\.\d+)*"), platform.mac_ver()[0]) if sys.platform == "darwin" else None,
         },
         "packages": packages,
         "metadata_errors": errors,
@@ -664,14 +728,16 @@ def collect(run_probe: bool = True, environ: Optional[Dict[str, str]] = None,
         "otel_requires": otel_requires,
         "import_finders": _import_finders(),
         "native_wheel_tags": _wheel_tags("struct-sdk-native"),
-        "probe": {"ran": False, "error": "skipped (--metadata-only)"} if not run_probe else (
-            {"ran": False, "error": "skipped on Windows, where Observations aren't supported"}
-            if sys.platform == "win32" else probe()),
+        "probe": {"ran": False, "category": "skipped", "error": "skipped (--metadata-only)"} if not run_probe else (
+            {"ran": False, "category": "skipped", "error": "skipped on Windows, where Observations aren't supported"}
+            if sys.platform == "win32" else probe(raw=texts)),
         "key": _key_kind(environ),
         "service": _service(environ),
         "observations_env": _observations_switch(environ),
         "startup_hook": environ.get(_RESTARTED) or None,
         "manager": _manager(directory or os.getcwd()),
+        # Error messages as raised; they may contain file paths. Printed only with --include-error-text.
+        "error_text": texts,
     }
 
 
@@ -949,7 +1015,7 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
         package, version = ("struct-sdk", sdk) if unknown_sdk else ("struct-sdk-native", native)
         return _result(
             "undetermined", "possible", "%s; %s version %s" % (reported, package, version),
-            "The installed %s reports version %s, which isn't a valid version, so the checker can't "
+            "The installed %s's version metadata isn't a valid version (shown as %s), so the checker can't "
             "tell whether the package pair is current or explains %s." % (package, version, reported),
             "Reinstall struct-sdk from the package index with your dependency manager (%s), restart the "
             "service, and run this checker again." % upgrade_command(facts.get("manager") or "pip"),
@@ -1083,26 +1149,10 @@ def diagnose(facts: Dict[str, Any], reported: Optional[str] = None,
 # --- Output ---------------------------------------------------------------------------------
 
 
-def _redacted(value: Any) -> Any:
-    """An output copy: in every string, whitespace collapsed and file paths and key-shaped text
-    replaced, with nothing cut. Diagnosis reads the original values."""
-    if isinstance(value, str):
-        return _scrub(value)
-    if isinstance(value, dict):
-        redacted: Dict[Any, Any] = {}
-        for key, item in value.items():
-            name = _redacted(key)
-            while name in redacted:
-                name += "'"
-            redacted[name] = _redacted(item)
-        return redacted
-    if isinstance(value, list):
-        return [_redacted(item) for item in value]
-    return value
-
-
-def report(facts: Dict[str, Any], diagnosis: Dict[str, Any]) -> Dict[str, Any]:
-    return _redacted({"checker_version": CHECKER_VERSION, **diagnosis, "facts": facts})
+def report(facts: Dict[str, Any], diagnosis: Dict[str, Any], include_error_text: bool = False) -> Dict[str, Any]:
+    """The printed result. Error text, which may contain file paths, is left out unless asked for."""
+    shown = {key: value for key, value in facts.items() if key != "error_text" or include_error_text}
+    return {"checker_version": CHECKER_VERSION, **diagnosis, "facts": shown}
 
 
 def text(result: Dict[str, Any]) -> str:
@@ -1157,12 +1207,18 @@ def text(result: Dict[str, Any]) -> str:
             "Startup:       OpenTelemetry's auto-instrumentation hook on PYTHONPATH ran before this checker "
             "and may have started an SDK that contacted Struct; the checker restarted without it. Next time, "
             "start the checker with OTEL_PYTHON_DISTRO=none OTEL_PYTHON_CONFIGURATOR=none.")
+    if "error_text" in facts:
+        lines += ["", "Error text, as raised (--include-error-text). It may contain file paths and names; "
+                      "review it before sharing:"]
+        lines += ["  %s: %s" % (where, message) for where, message in sorted(facts["error_text"].items())] or ["  (none)"]
     return "\n".join(lines)
 
 
 class _Parser(argparse.ArgumentParser):
     def error(self, message: str) -> "NoReturn":
-        super().error(clean(message))
+        """A usage error that names the argument and the problem, never the value given."""
+        parts = message.split(": ")
+        super().error(": ".join(parts[:2] if message.startswith("argument ") else parts[:1]))
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -1178,9 +1234,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--metadata-only", action="store_true",
                         help="read package metadata only; don't import struct_sdk in a child process")
     parser.add_argument("--json", action="store_true", help="print one JSON object")
+    parser.add_argument("--include-error-text", action="store_true",
+                        help="also print each error's own text, which may contain file paths and names")
     args = parser.parse_args(argv)
     facts = collect(run_probe=not args.metadata_only)
-    result = report(facts, diagnose(facts, args.reported, args.service_telemetry))
+    result = report(facts, diagnose(facts, args.reported, args.service_telemetry), args.include_error_text)
     print(json.dumps(result, indent=2, sort_keys=True) if args.json else text(result))
     return 0 if result["verdict"] == "ready" else 1
 
