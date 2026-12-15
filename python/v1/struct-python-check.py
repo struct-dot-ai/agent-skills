@@ -154,16 +154,17 @@ PROBE_OUTPUT_TAIL_BYTES = 64 * 1024
 
 # A path a quote or parentheses delimit, whatever it contains (spaces, an apostrophe inside a word,
 # one level of parentheses), and a quoted relative path ('Example Customer/config.json'); then any
-# other path, absolute or relative ("O'Brien/native.so"; from the start of a colon-separated field,
-# with spaces: "OSError: Example Customer/native.so: cannot open"): segments after a separator, with an apostrophe inside a word, where words after a
+# other path, absolute or relative ("O'Brien/native.so"; from the start of the text, a colon-separated
+# field or parentheses, with spaces: "OSError: Example Customer/native.so: cannot open",
+# "dlopen(Example Customer/native.so, 0x0006)"): segments after a separator, with an apostrophe inside a word, where words after a
 # space belong to the path only when another separator follows them
 # ("/srv/O'Brien Corp (Acme)/app.py") or a later word ends in a Python or library file extension
 # ("/opt/Example Client.so: undefined symbol").
 _DELIMITED_PATH = re.compile(
     r"""'(?:[A-Za-z]:)?[\\/](?:[^'\n]|'(?=[^\s,;:)\]'"]))*'|"(?:[A-Za-z]:)?[\\/](?:[^"\n]|"(?=[^\s,;:)\]'"]))*"|\((?:[A-Za-z]:)?[\\/](?:[^()\n]|\([^()\n]*\))*\)"""
-    r"""|(?<!\w)'(?=[^'\n]*[\\/])[^'\n]*'(?!\w)|(?<!\w)"(?=[^"\n]*[\\/])[^"\n]*"(?!\w)""")
+    r"""|(?<!\w)'(?=(?:[^'\n]|'(?=\w))*[\\/])(?:[^'\n]|'(?=\w))*'(?!\w)|(?<!\w)"(?=[^"\n]*[\\/])[^"\n]*"(?!\w)""")
 _PATH = re.compile(
-    r"""(?:[A-Za-z]:|(?:(?:^|(?<=: ))[^\s'"()<>,;:\\/]+(?:'[^\s'"()<>,;:\\/]+)*(?:\s+[^\s'"()<>,;:\\/]+(?:'[^\s'"()<>,;:\\/]+)*)*"""
+    r"""(?:[A-Za-z]:|(?:(?:^|(?<=: )|(?<=\())[^\s'"()<>,;:\\/]+(?:'[^\s'"()<>,;:\\/]+)*(?:\s+[^\s'"()<>,;:\\/]+(?:'[^\s'"()<>,;:\\/]+)*)*"""
     r"""|[^\s'"()<>,;:\\/]+(?:'[^\s'"()<>,;:\\/]+)*)(?=[\\/][^\s'"()<>,;\\/]))?(?:[\\/][^\s'"()<>,;]+(?:'[^\s'"()<>,;]+)*(?:(?:\s+[^\s"<>,;\\/]+)+(?=[\\/])"""
     r"""|(?:\s+[^\s"<>,;:\\/]+)*?\s+[^\s"<>,;:\\/]+\.(?i:so(?:\.\d+)*|pyd|dll|dylib|pyc?|pth|whl|egg|zip|json|toml|cfg|ini|txt|exe)(?=$|[\s:,;)'"]))?)+""")
 _SECRET = re.compile(r"\b(?:pk|sk)-[A-Za-z0-9._~+/=-]{6,}")
@@ -475,7 +476,10 @@ class _Tail(threading.Thread):
 
 
 def _end(child: "subprocess.Popen[bytes]") -> None:
-    """Stop the probe and anything it started: on POSIX its own session, so never the checker."""
+    """Stop the probe and its POSIX process group (it leads its own session, so never the checker's).
+
+    A descendant that moves to another process group or session isn't covered.
+    """
     if os.name == "posix":
         try:
             os.killpg(child.pid, 9)
@@ -511,7 +515,7 @@ def _arm() -> None:
 
 
 def probe(paths: Optional[List[str]] = None) -> Dict[str, Any]:
-    """The import check; a SIGTERM or SIGINT while it runs stops the probe's session and removes its
+    """The import check; a SIGTERM or SIGINT while it runs stops the probe's process group and removes its
     directory first, then is handled as the handler the checker had before would handle it."""
     _CANCEL.update(armed=False, pending=None)
     previous: Dict[int, Any] = {}
