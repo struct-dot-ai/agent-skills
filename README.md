@@ -54,7 +54,7 @@ Without permission or an available tool, the agent can leave a sanitized draft a
 
 ## Python environment checker
 
-[`python/v2/struct-python-check.py`](python/v2/struct-python-check.py) checks a Python environment for
+[`python/v3/struct-python-check.py`](python/v3/struct-python-check.py) checks a Python environment for
 mismatched `struct-sdk`, `struct-sdk-native` and OpenTelemetry versions, even when
 `import struct_sdk` fails. It is one standard-library file for Python 3.8 or later. The checker makes
 no network call and can't stop code that Python itself runs at startup, before any script. By
@@ -66,8 +66,8 @@ you share it. Add `--include-error-text` to see the error text on your own machi
 file paths, names or keys. Run it with the application's own interpreter:
 
 ```bash
-curl -fsSLo struct-python-check.py https://raw.githubusercontent.com/struct-dot-ai/agent-skills/main/python/v2/struct-python-check.py
-echo "e3a522c57562cc7d41a6639ea39abce4e811e4b9e1dfd5487287fd39ee94aad6  struct-python-check.py" | sha256sum -c - && OTEL_PYTHON_DISTRO=none OTEL_PYTHON_CONFIGURATOR=none uv run python struct-python-check.py
+curl -fsSLo struct-python-check.py https://raw.githubusercontent.com/struct-dot-ai/agent-skills/main/python/v3/struct-python-check.py
+echo "0feea778471369878962dc5c02a96cf36a022689e9901a3d53e1a23588c0bfab  struct-python-check.py" | sha256sum -c - && OTEL_PYTHON_DISTRO=none OTEL_PYTHON_CONFIGURATOR=none uv run python struct-python-check.py
 ```
 
 On macOS, use `shasum -a 256 -c -` in place of `sha256sum -c -`. Instead of `uv run python`, use the interpreter the application runs with: `poetry run python`, `.venv/bin/python`, or `python` inside the container. Because of `&&`, the checker runs only if the checksum matches. The two `OTEL_PYTHON_*=none` settings keep OpenTelemetry's `auto_instrumentation` hook from starting an SDK, whether Python loads it through `PYTHONPATH` (as the OpenTelemetry Operator sets it) or through a startup hook installed in site-packages. Python runs startup hooks before any script.
@@ -78,5 +78,5 @@ which also explain each verdict and the options (`--reported`, `--service-teleme
 `--metadata-only`, `--include-error-text`; `--help` lists them). The exit status is 0 only when the environment is ready.
 
 Struct tests this file before publishing it here unchanged; report problems at
-https://struct.ai/help. A published version never changes: `python/v1/` stays as published, so a
+https://struct.ai/help. A published version never changes: `python/v1/` and `python/v2/` stay as published, so a
 command that names its URL and SHA-256 keeps working, and each new version gets its own directory.
