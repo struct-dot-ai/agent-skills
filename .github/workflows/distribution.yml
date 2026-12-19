@@ -1,0 +1,128 @@
+name: Plugin distribution
+on:
+  pull_request:
+    branches: [main]
+  merge_group:
+    types: [checks_requested]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Plugin validation
+    # For forks, wait for code-owner review and validate the queued merge.
+    # Also require approval for all outside contributors in Actions settings.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.id == github.event.repository.id
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Check distribution files as data
+        shell: bash
+        run: |
+          python3 -I - <<'PY'
+          import json
+          import re
+          import subprocess
+          from pathlib import Path
+
+          def require(ok, message):
+              if not ok:
+                  raise SystemExit(message)
+
+          def unique(pairs):
+              require(len(dict(pairs)) == len(pairs), 'Duplicate JSON key')
+              return dict(pairs)
+
+          def read(path):
+              return json.loads(path.read_text('utf-8'), object_pairs_hook=unique)
+
+          # Inspect the complete index before reading files. Reject symlinks
+          # and submodules, including directory substitutions.
+          index = subprocess.check_output(['git', 'ls-files', '--stage', '-z'])
+          for entry in index.split(b'\0')[:-1]:
+              require(entry.startswith((b'100644 ', b'100755 ')), 'Expected regular files')
+
+          root = Path('plugins/struct')
+          manifests = ['.claude-plugin/plugin.json', '.codex-plugin/plugin.json',
+                       '.cursor-plugin/plugin.json']
+          skill = 'skills/struct-observability/SKILL.md'
+          expected = {*manifests, skill, 'LICENSE', 'mcp.json', '.mcp.json',
+                      'assets/icon.png', 'assets/icon-dark.png', 'assets/struct.svg'}
+          files = {file.relative_to(root).as_posix() for file in root.rglob('*') if file.is_file()}
+          require(files == expected, 'Review the plugin file list before changing the package')
+          require(all((root / f).stat().st_size for f in files), 'Empty plugin file')
+
+          # New component paths require an explicit review of the supported layout.
+          for folder in ['.agents/plugins', '.claude-plugin', '.cursor-plugin']:
+              catalog = read(Path(folder) / 'marketplace.json')
+              require(catalog['name'] == 'struct-marketplace', 'Unexpected marketplace')
+              plugin, = catalog['plugins']
+              source = './plugins/struct'
+              if folder == '.agents/plugins':
+                  require(catalog.keys() == {'name', 'interface', 'plugins'}, 'Check Codex catalog fields')
+                  require(plugin.keys() == {'name', 'source', 'policy', 'category'}, 'Check catalog entry fields')
+                  require(plugin['policy'] == {'installation': 'AVAILABLE', 'authentication': 'ON_INSTALL'},
+                          'Check installation policy')
+                  source = {'source': 'local', 'path': source}
+              else:
+                  require(catalog.keys() == {'name', 'owner', 'metadata', 'plugins'}, 'Check catalog fields')
+                  require(plugin.keys() == {'name', 'source', 'description'}, 'Check catalog entry fields')
+              require(plugin['name'] == 'struct' and plugin['source'] == source, 'Unexpected plugin source')
+
+          versions = set()
+          common = {'name', 'version', 'description', 'author', 'homepage', 'repository', 'license', 'keywords'}
+          fields = [{'icon', 'privacyPolicyUrl'}, {'skills', 'mcpServers', 'interface'}, {'displayName', 'logo'}]
+          for manifest, extra in zip(manifests, fields, strict=True):
+              data = read(root / manifest)
+              require(data['name'] == 'struct' and data['license'] == 'MIT', 'Check plugin identity')
+              require(data.keys() == common | extra, 'Check manifest fields')
+              versions.add(data['version'])
+          version, = versions
+          require(re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version), 'Unexpected release version')
+          codex = read(root / '.codex-plugin/plugin.json')
+          require(codex['skills'] == './skills/' and codex['mcpServers'] == './.mcp.json', 'Check Codex paths')
+          require(read(root / manifests[0])['icon'] == './assets/icon.png', 'Check Claude icon')
+          require(read(root / manifests[2])['logo'] == 'assets/struct.svg', 'Check Cursor logo')
+          for field in ['logo', 'composerIcon']:
+              require(codex['interface'][field] == './assets/icon.png' and
+                      codex['interface'][field + 'Dark'] == './assets/icon-dark.png', 'Check Codex icons')
+          for path in ['.mcp.json', 'mcp.json']:
+              server = {'url': 'https://api.struct.ai/mcp'}
+              if path == '.mcp.json':
+                  server['type'] = 'http'
+              require(read(root / path) == {'mcpServers': {'struct': server}}, 'Unexpected MCP configuration')
+
+          header, separator, body = (root / skill).read_text('utf-8').partition('\n---\n')
+          match = re.fullmatch(r'---\nname: struct-observability\ndescription: (\S[^\n]*)', header)
+          require(separator and body.strip() and match, 'Check skill frontmatter')
+          desc = match.group(1)
+          scalar = desc.rstrip(' \t')
+          # Validate an unquoted YAML plain string scalar without external dependencies.
+          yaml_non_string = re.fullmatch(
+              r'~|null|true|false|yes|no|on|off|y|n|[+-]?\.(?:inf|nan)'
+              r'|[+-]?(?:0x[0-9a-f_]+|0o[0-7_]+|0b[01_]+|[0-9][0-9_]*)'
+              r'|[+-]?(?:[0-9][0-9_]*\.[0-9_]*|\.[0-9_]+)(?:e[+-]?[0-9]+)?'
+              r'|[+-]?[0-9][0-9_]*e[+-]?[0-9]+'
+              r'|[+-]?[0-9]+(?::[0-5]?[0-9])+(?:\.[0-9]*)?'
+              r'|[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[t ][0-9]{2}:[0-9]{2}:[0-9]{2}.*)?',
+              scalar,
+              re.IGNORECASE,
+          )
+          require(
+              desc[0] not in '[]{},#&*!|>\'"%@`:'
+              and not re.match(r'^[-?](?:\s|$)', desc)
+              and not re.search(r':(?:\s|$)|[ \t]#|[\x00-\x1f\x7f]', desc)
+              and not yaml_non_string,
+              'Check skill frontmatter',
+          )
+          notice = Path('LICENSE').read_bytes()
+          require(notice.startswith(b'MIT License') and (root / 'LICENSE').read_bytes() == notice,
+                  'Include the project MIT notice')
+          print('Validated Struct', version, 'for three marketplaces')
+          PY
