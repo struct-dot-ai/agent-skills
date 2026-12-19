@@ -4,9 +4,8 @@ Client plugin marketplace installs from GitHub use the repository tree directly.
 Each downloadable GitHub release attaches two separately packaged ZIP archives:
 
 - **Single-plugin archive** (`struct-<version>.zip`, for example
-  `struct-0.5.0.zip`): contains the `struct-observability` skill, the MCP
-  connection configuration files (`plugins/struct/.mcp.json` and
-  `plugins/struct/mcp.json`) for the hosted Struct endpoint, icons and license.
+  `struct-0.5.0.zip`): contains the `struct-observability` skill, the portable
+  `mcp.json` connection configuration for the hosted Struct endpoint, icons and license.
 - **Marketplace archive** (`struct-marketplace-<version>.zip`, for example
   `struct-marketplace-0.5.0.zip`): includes the client marketplace catalogs
   (`.agents/plugins/marketplace.json`, `.claude-plugin/marketplace.json` and
@@ -17,8 +16,8 @@ Each downloadable GitHub release attaches two separately packaged ZIP archives:
 
 Before publishing a release, have a second maintainer review the versioned
 checksum file in a pull request. That reviewer should independently inspect both
-archives' contents, compare them to the proposed source revision, confirm both
-MCP connection configuration files point to the same hosted Struct endpoint
+archives' contents, compare them to the proposed source revision, confirm all
+MCP connection configurations point to the same hosted Struct endpoint
 (`https://api.struct.ai/mcp`), and install both packages in clean profiles. A
 filename or a matching version alone does not establish which bytes were
 reviewed.
@@ -48,7 +47,7 @@ dedicated test GitHub App (keeping `authorize` free of review secrets):
 2. Submit `/review` and `/review <note>` on the PR Conversation tab as a user
    with current `write`, `maintain` or `admin` access, and as a user with
    `read`, `triage` or no repository access.
-3. Exercise a bot `/review` on a same-repository PR (must be allowed), a bot
+3. Exercise a bot `/review` on a same-repository PR (must be refused), a bot
    `/review` on a fork PR (must be refused), and requests from excluded bots
    (`dependabot[bot]` and the configured `PR_REVIEW_BOT`).
 4. Exercise unsupported commands and surfaces: `/reviewer`, a non-leading
@@ -59,25 +58,53 @@ dedicated test GitHub App (keeping `authorize` free of review secrets):
      unsupported requests never mint App tokens.
    - Live `getCollaboratorPermissionLevel` calls succeed with both the
      `authorize` job token and the posting App token.
-   - Accepted runs execute the pinned Actions, post feedback on the reviewed
-     head SHA, and complete the `PR Review` check with `success`.
-   - Zero-blocking-finding runs post `APPROVE` + `ai-approved` only for
+   - Accepted runs execute the pinned Actions, open and complete the
+     `PR Review` check on the reviewed head SHA with `success`, and post
+     feedback on the PR.
+   - All pre-review App tokens (the read token and the `checks: write` start
+     token) are revoked with HTTP 204 before inference. Write tokens are split
+     by scope (`checks: write` for check runs, `pull-requests: write` for
+     posting) and minted only outside inference. Verify a failed revocation
+     stops the review, cancelled/failed runs still complete the check run, and
+     a malformed response never appears as a raw comment.
+   - Zero-blocking-finding runs post `APPROVE` only for
      same-repository PRs whose author has current write/maintain/admin access
-     (or is a same-repository bot), and post `COMMENT` only for fork PRs or
-     authors without current write access.
+     and has a GitHub User account. Forks, bots and authors without write access receive
+     comments only.
 
-## Repository admin settings check
+## Repository controls and rehearsal
 
-Before tagging and publishing a release, a repository administrator should
-verify:
+The workflow files and the repository settings work together. Record the date,
+reviewer, tested revision and results privately. Keep tokens and customer data
+out of evidence.
 
-- The `main` branch ruleset requires a code-owner review, dismisses stale
-  approvals on push, requires review conversations to be resolved, and enforces
-  linear history.
-- Release tags (`struct-v*`) are protected and immutable releases are enabled.
-- GitHub Actions repository/organization settings enforce least-privilege
-  default `GITHUB_TOKEN` permissions and allow only the expected pinned
-  Actions.
+1. Before enabling PR workflows, require GitHub Actions approval for **all
+   outside collaborators**, including returning contributors. Inspect the
+   workflow diff and new commits before approval. A fork can change its copy
+   of a workflow, so a job condition alone cannot enforce this policy.
+   Use GitHub-hosted runners, read-only default tokens, no default PR approval,
+   no secrets or write tokens for forks and full commit pins for allowed actions.
+2. Check that a fork PR does not start plugin validation before review. In the
+   standard workflow the PR job skips forks. Confirm a same-repository PR and
+   each queued merge run **Plugin validation**. Try an invalid MCP endpoint in
+   the rehearsal repository and verify the queue rejects the change. Require
+   the check from GitHub Actions in the main ruleset after it has run. Keep the
+   merge queue and require one independent human code-owner review, dismissal
+   of stale approvals, resolved conversations, linear history and protection
+   against force pushes and deletion. Review bypasses explicitly.
+3. Limit workflow edits, installed Apps, repository administration and release
+   access to the people and systems that need them. Require strong two-factor
+   authentication, prefer passkeys or security keys, and review recovery
+   access and developer device security. Remove unused access and credentials.
+4. Restrict release-tag creation to designated publishers. Protect existing
+   release tags against updates and deletions in a separate rule with no
+   bypass. Enable immutable releases before publication. Keep the independent
+   checksum review even with these controls.
+5. Enable Dependabot alerts, secret scanning, push protection and private
+   vulnerability reporting. Assign owners to triage alerts and weekly
+   dependency PRs. Review action changes and their pinned revisions before
+   merging. Arrange an independent security review of the release source and
+   packages. Resolve significant findings before publication.
 
 ## Publishing the release
 

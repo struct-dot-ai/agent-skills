@@ -15,7 +15,7 @@ jobs:
   # this App's or Dependabot's own; the Authorize step makes the decision.
   authorize:
     if: |
-      github.actor != (vars.PR_REVIEW_BOT || 'review-monkey[bot]') &&
+      github.actor != (vars.PR_REVIEW_BOT || 'struct-review[bot]') &&
       github.actor != 'dependabot[bot]' &&
       github.event.issue.pull_request &&
       startsWith(github.event.comment.body, '/review')
@@ -31,7 +31,7 @@ jobs:
         id: authorize
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         env:
-          REVIEW_BOT: ${{ vars.PR_REVIEW_BOT || 'review-monkey[bot]' }}
+          REVIEW_BOT: ${{ vars.PR_REVIEW_BOT || 'struct-review[bot]' }}
         with:
           script: |
             // Only the default branch handles review requests. Verify current
@@ -55,13 +55,6 @@ jobs:
             if (!/^\/review(\s|$)/.test(comment.body)) {
               return decide(false, 'start a conversation comment with /review');
             }
-            if (comment.user.type === 'Bot') {
-              const { data: pull } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
-              if (pull.head?.repo?.id !== context.payload.repository.id) {
-                return decide(false, 'a maintainer must request a review of an external PR');
-              }
-              return decide(true, 'bot request for a same-repository change', prNumber);
-            }
             if (comment.user.type !== 'User') return decide(false, 'expected a maintainer');
             let permission;
             try {
@@ -82,9 +75,9 @@ jobs:
     # Backstop only. Codex has its own 30m timeout so posting and cleanup
     # still run if the reviewer hangs.
     timeout-minutes: 40
-    # github.token is only for checkout and openai/codex-action's trigger
-    # check. Reactions, the check run and the review use App tokens minted
-    # below; they stay contents:read, so this job cannot push.
+    # Keep checkout and action access read-only. Short-lived App tokens handle
+    # check runs (`checks: write`) and PR feedback (`pull-requests: write`)
+    # outside inference.
     permissions:
       contents: read
       pull-requests: read
@@ -106,11 +99,9 @@ jobs:
             echo "$delimiter"
           } >> "$GITHUB_OUTPUT"
 
-      # The reviewer model runs with NO GitHub token. The read token and the
-      # first write token are revoked before Codex starts, so a copy left in
-      # a runner file is useless, and a fresh write token is minted only after
-      # Codex exits, to post the result.
-      # Secrets: PR_REVIEW_GH_APP_CLIENT_ID, PR_REVIEW_GH_APP_PRIVATE_KEY.
+      # Revoke all pre-review App tokens before model inference so Codex never
+      # has a valid GitHub token. Mint short-lived write tokens only in the
+      # trusted check and posting steps outside inference.
       - name: Mint read-only GitHub App token
         id: review-gh-read
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -126,43 +117,6 @@ jobs:
           permission-pull-requests: read
           permission-checks: read
 
-      - name: Mint write GitHub App token (start of run)
-        id: review-gh-start
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ secrets.PR_REVIEW_GH_APP_CLIENT_ID }}
-          private-key: ${{ secrets.PR_REVIEW_GH_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
-          skip-token-revoke: true
-          permission-contents: read
-          permission-metadata: read
-          permission-issues: write
-          permission-pull-requests: write
-          permission-checks: write
-
-      - name: Add initial reaction
-        id: initial_reaction
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
-        with:
-          github-token: ${{ steps.review-gh-start.outputs.token }}
-          script: |
-            const pr_number = Number(process.env.PR_NUMBER);
-            try {
-              const reaction = await github.rest.reactions.createForIssue({
-                ...context.repo,
-                issue_number: pr_number,
-                content: 'eyes'
-              });
-              core.setOutput('reaction_id', reaction.data.id);
-              core.info(`Created eyes reaction ${reaction.data.id} on PR #${pr_number}`);
-            } catch (err) {
-              core.warning(`Failed to create initial reaction: ${err.message}`);
-            }
-
-      # Saves what the reviewer needs to know about the PR into files, so the
-      # model needs neither a GitHub token nor network access. Every file is
-      # untrusted text from the PR author or other commenters.
       - name: Fetch PR metadata and conversation
         id: meta
         env:
@@ -188,27 +142,6 @@ jobs:
             echo "head_sha=$head_sha"
             echo "context_dir=$CONTEXT_DIR"
           } >> "$GITHUB_OUTPUT"
-
-      # Comment triggers run on the default branch, so Actions attaches no job
-      # check to the PR head. Create one App-owned `PR Review` check on the
-      # head SHA so the review shows in the PR's Checks.
-      - name: Start check run
-        id: check
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
-        env:
-          HEAD_SHA: ${{ steps.meta.outputs.head_sha }}
-        with:
-          github-token: ${{ steps.review-gh-start.outputs.token }}
-          script: |
-            const { data } = await github.rest.checks.create({
-              ...context.repo,
-              name: 'PR Review',
-              head_sha: process.env.HEAD_SHA,
-              status: 'in_progress',
-              details_url: `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
-            });
-            core.setOutput('check_run_id', data.id);
-            core.info(`Created check run ${data.id} on ${process.env.HEAD_SHA}`);
 
       # The working tree is the BASE commit, not the PR. Codex loads agent
       # instruction files and project config from its working directory, so
@@ -237,19 +170,59 @@ jobs:
             exit 1
           fi
 
-      - name: Revoke start-of-run App tokens
-        if: always()
+      # Comment triggers run on the default branch, so Actions attaches no job
+      # check to the PR head. Mint a short-lived `checks: write`-only token to
+      # open the App-owned `PR Review` check on the head SHA, then revoke it
+      # alongside the read token before Codex starts.
+      - name: Mint checks write GitHub App token (start)
+        id: review-gh-checks-start
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.PR_REVIEW_GH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PR_REVIEW_GH_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          skip-token-revoke: true
+          permission-checks: write
+
+      - name: Start check run
+        id: check
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          HEAD_SHA: ${{ steps.meta.outputs.head_sha }}
+        with:
+          github-token: ${{ steps.review-gh-checks-start.outputs.token }}
+          script: |
+            const { data } = await github.rest.checks.create({
+              ...context.repo,
+              name: 'PR Review',
+              head_sha: process.env.HEAD_SHA,
+              status: 'in_progress',
+              details_url: `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+            });
+            core.setOutput('check_run_id', data.id);
+            core.info(`Created check run ${data.id} on ${process.env.HEAD_SHA}`);
+
+      - name: Revoke pre-review App tokens before inference
+        if: always() && (steps.review-gh-read.outputs.token || steps.review-gh-checks-start.outputs.token)
         env:
           READ_TOKEN: ${{ steps.review-gh-read.outputs.token }}
-          START_TOKEN: ${{ steps.review-gh-start.outputs.token }}
+          CHECKS_START_TOKEN: ${{ steps.review-gh-checks-start.outputs.token }}
         run: |
-          for token in "$READ_TOKEN" "$START_TOKEN"; do
+          set -euo pipefail
+          failed=0
+          for token in "$READ_TOKEN" "$CHECKS_START_TOKEN"; do
             [ -n "$token" ] || continue
-            curl -sS -o /dev/null -w 'Revoked token: HTTP %{http_code}\n' -X DELETE \
+            status="$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' -X DELETE \
               -H "Authorization: Bearer $token" \
               -H "Accept: application/vnd.github+json" \
-              https://api.github.com/installation/token || true
+              https://api.github.com/installation/token || true)"
+            if [ "$status" != 204 ]; then
+              echo "::error::Failed to revoke pre-review App token (HTTP ${status:-000})"
+              failed=1
+            fi
           done
+          test "$failed" = 0
 
       - name: Validate Azure OpenAI configuration
         env:
@@ -265,16 +238,13 @@ jobs:
       - name: Run Codex
         id: run_codex
         timeout-minutes: 30
-        # Same pin as village-chat/edgedive-monorepo: v1.12 hangs
+        # Stay on the reviewed revision while investigating v1.12 hangs
         # (openai/codex-action#150 / #169).
         uses: openai/codex-action@52fe01ec70a42f454c9d2ebd47598f9fd6893d56 # v1.11
         with:
-          # The Authorize job already decided who may run this; pass the
-          # commenter it accepted to the action's own access check. A bot gets
-          # here only on a same-repository branch.
+          # Authorization requires a User account with current write access or higher.
           allow-bots: false
-          allow-users: "${{ !endsWith(github.actor, '[bot]') && github.actor || '' }}"
-          allow-bot-users: "${{ endsWith(github.actor, '[bot]') && github.actor || '' }}"
+          allow-users: "${{ github.actor }}"
           # Org Azure OpenAI key. The action holds it in a proxy process the
           # reviewer cannot read (drop-sudo). The endpoint is reviewed code.
           openai-api-key: ${{ secrets.AZURE_OPENAI_KEY }}
@@ -336,9 +306,9 @@ jobs:
             contains it.
 
             **How this review bot works**
-            A human with current write, maintain or admin permission can request
+            A user with current write, maintain or admin permission can request
             this review by starting a PR conversation comment with `/review`.
-            Bots can request reviews only for same-repository changes. After you
+            The authorization step rejects Bot accounts on every branch. After you
             exit, a later step posts your JSON as a GitHub review. It APPROVEs
             when there are no WARNING or ERROR findings (INFO comments still
             approve and are posted on that review), unless the diff is over the
@@ -369,17 +339,20 @@ jobs:
 
             Prior runs of this same bot:
             - Reviews (including APPROVE) and comments are posted by the review
-              App, whose login is `review-monkey[bot]` unless this repository
-              renamed it.
+              App, whose login is `struct-review[bot]` unless this repository
+              configured a different `PR_REVIEW_BOT`.
             - Each run creates an App-owned check named `PR Review` on the head
-              SHA. `success` means feedback was posted; `failure` /
-              `cancelled` / `in_progress` means that SHA was not reviewed.
+              SHA (`in_progress` while running, `success` when feedback is
+              posted, or `failure` / `cancelled` when that SHA was not
+              reviewed).
+            - Failed runs also post a failure comment rather than a review.
 
             Look at this PR's conversation, that App's prior reviews, and those
             checks, then review the current PR with that understanding: a prior
-            pass may exist, the head may have moved, and a failed check is not a
-            review. Other bots and humans are other reviewers, not you. Decide
-            what still needs eyes against the current three-dot diff.
+            pass may exist, the head may have moved, and a failed or cancelled
+            check is not a review. Other bots and humans are other reviewers,
+            not you. Decide what still needs eyes against the current three-dot
+            diff.
 
             Read the PR title, description, and the discussion in PR comments
             (including inline review threads) to understand what has been done so
@@ -400,13 +373,10 @@ jobs:
             fetched from elsewhere; secrets, internal hostnames or real customer or
             tenant names; and claims about Struct that are not true.
 
-            This repository has no CI. For workflow changes,
-            `.github/tests/review.cjs` runs local mocked checks
-            (`node .github/tests/review.cjs`). There are no automated tests for
-            skills; review is the only automated check, so state in findings
-            what a human must try by hand (for example, install the skill in a
-            coding agent and run the described task) when a skill's behavior
-            changes.
+            Plugin validation checks the distribution files. Maintainers
+            can also run the workflow tests on a reviewed checkout. Describe
+            any remaining manual checks, including a clean installation when
+            a skill's behavior changes.
 
             **Live verification**
             A PR that changes behavior must show the change running for real, or
@@ -659,7 +629,7 @@ jobs:
           GITHUB_TOKEN: ''
 
       # Logs token usage and estimated cost to the run logs and job summary,
-      # not to the PR. Same method and rates as village-chat/edgedive-monorepo.
+      # separately from the public PR discussion.
       - name: Log token usage and cost
         if: always() && steps.run_codex.outcome != 'skipped'
         env:
@@ -718,34 +688,26 @@ jobs:
             echo "| $IN | $CACHED | $OUT | $REASON | $TOTAL | $REQS | $LONG_REQS | \$$COST |"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Minted only after the reviewer exited, so the model never had a write
-      # token within reach. Also runs on failure, to report it.
       - name: Mint write GitHub App token (posting)
         id: review-gh-write
-        if: always()
+        if: "!cancelled() && (steps.run_codex.outcome == 'success' || steps.run_codex.outcome == 'failure')"
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.PR_REVIEW_GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.PR_REVIEW_GH_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
-          permission-contents: read
-          permission-metadata: read
-          permission-issues: write
           permission-pull-requests: write
-          permission-checks: write
 
       - name: Post Codex feedback
         id: post
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         env:
           HEAD_SHA: ${{ steps.meta.outputs.head_sha }}
-          REACTION_ID: ${{ steps.initial_reaction.outputs.reaction_id }}
           # Above this many changed lines (docs/ folders excluded) the bot
           # comments instead of approving.
           MAX_AI_APPROVE_LINES: '1000'
           AI_APPROVED_LABEL: ai-approved
-          CODEX_FINAL_MESSAGE: ${{ steps.run_codex.outputs.final-message }}
         with:
           github-token: ${{ steps.review-gh-write.outputs.token }}
           script: |
@@ -761,53 +723,13 @@ jobs:
               const raw = fs.readFileSync(path.join(process.cwd(), 'codex-output.json'), 'utf8');
               parsed = JSON.parse(raw);
             } catch (err) {
-              core.warning(`Failed to parse codex-output.json: ${err.message}`);
+              core.warning('Failed to parse structured review output.');
             }
 
-            if (!parsed || !parsed.summary) {
-              core.info('Falling back to top-level comment with raw output.');
-              await github.rest.issues.createComment({
-                owner,
-                repo,
-                issue_number: pull_number,
-                body: process.env.CODEX_FINAL_MESSAGE || 'PR review completed (no structured output).'
-              });
-
-              // Update reaction to success
-              await updateReactionToSuccess(github, owner, repo, pull_number);
-              return;
-            }
-
-            // Helper function to update reaction
-            async function updateReactionToSuccess(github, owner, repo, pull_number) {
-              const reaction_id = process.env.REACTION_ID;
-
-              if (!reaction_id) {
-                core.info('No initial reaction to update');
-                return;
-              }
-
-              try {
-                // Delete the eyes reaction
-                await github.rest.reactions.deleteForIssue({
-                  owner,
-                  repo,
-                  issue_number: pull_number,
-                  reaction_id: Number(reaction_id)
-                });
-
-                // Add thumbs up reaction on the PR
-                await github.rest.reactions.createForIssue({
-                  owner,
-                  repo,
-                  issue_number: pull_number,
-                  content: '+1'
-                });
-
-                core.info('Successfully updated reaction to thumbs up');
-              } catch (err) {
-                core.warning(`Failed to update reaction: ${err.message}`);
-              }
+            const hasText = value => typeof value === 'string' && value.trim().length > 0;
+            if (!hasText(parsed?.summary) || !Array.isArray(parsed.findings) ||
+                !parsed.findings.every(f => hasText(f?.path) && hasText(f?.body))) {
+              throw new Error('No structured review. Withholding unvalidated output.');
             }
 
             // Build set of valid diff lines per file from diff patches
@@ -882,13 +804,11 @@ jobs:
               return nearest;
             };
 
-            const findings = Array.isArray(parsed.findings) ? parsed.findings : [];
+            const findings = parsed.findings;
             const comments = [];
             const deferredFindings = [];
 
             for (const f of findings) {
-              if (!(f.path && f.body)) continue;
-
               const requestedLine = Number(f.line);
               const requestedStartLine = f.start_line ? Number(f.start_line) : requestedLine;
               const validLines = validDiffLines.get(f.path);
@@ -1054,8 +974,7 @@ jobs:
             //    Files inside any `docs/` folder do not count toward it.
             //    Comment instead of approve, so the required review must come
             //    from a human.
-            //  - Every APPROVE gets the `ai-approved` label so "all PRs the AI
-            //    approved since <date>" is one query.
+            //  - The approval label is informational and best effort.
             //  - Approval is pinned to HEAD_SHA, and the main ruleset dismisses
             //    stale approvals when new commits are pushed.
             const maxLines = Number(process.env.MAX_AI_APPROVE_LINES) || 0;
@@ -1064,19 +983,9 @@ jobs:
               .reduce((n, f) => n + (f.additions || 0) + (f.deletions || 0), 0);
             const tooBig = maxLines > 0 && changedLines > maxLines;
 
-            // issues.addLabels does not create a missing label; create it once,
-            // idempotently, so the audit marker can never be silently skipped.
-            const ensureLabel = async (name, color, description) => {
-              try {
-                await github.rest.issues.createLabel({ owner, repo, name, color, description });
-              } catch (err) {
-                if (Number(err.status) !== 422) throw err; // 422 = already exists
-              }
-            };
-
             // Public-repository rule: the bot approves only PRs whose head
             // branch is in this repository and whose author currently has
-            // write, maintain or admin access or is a bot on this repository.
+            // write, maintain or admin access as a GitHub User.
             // A PR from a fork or from an author without current write access
             // gets the same findings as a COMMENT, because its content could
             // have been written to steer the reviewer. Read fresh from the API,
@@ -1089,7 +998,6 @@ jobs:
             const headRepo = pull.head && pull.head.repo && pull.head.repo.full_name;
             const sameRepo = Boolean(headRepo) &&
               String(headRepo).toLowerCase() === `${owner}/${repo}`.toLowerCase();
-            const authorIsBot = Boolean(pull.user && pull.user.type === 'Bot');
             // Check the author's current access independently of the requester.
             const authorHasWrite = async () => {
               if (!pull.user || !pull.user.login) return false;
@@ -1105,14 +1013,11 @@ jobs:
                 throw err;
               }
             };
-            const authorTrusted = sameRepo && (
-              authorIsBot ||
-              await authorHasWrite()
-            );
+            const authorTrusted = sameRepo && pull.user?.type === 'User' && await authorHasWrite();
 
             if (canApprove && !authorTrusted) {
               await postCommentReview(
-                `${reviewBody}\n\n----\n\nNo blocking findings, but this PR ${sameRepo ? 'is from an author without current write access' : 'comes from a fork'}, so the bot does not approve it. A maintainer must review and approve it.`
+                `${reviewBody}\n\n----\n\nNo blocking findings, but this PR ${sameRepo ? 'needs an author with a GitHub User account and current write access' : 'comes from a fork'}, so the bot does not approve it. A maintainer must review and approve it.`
               );
             } else if (canApprove && tooBig) {
               await postCommentReview(
@@ -1147,9 +1052,13 @@ jobs:
                       ? `Submitted approving review on ${process.env.HEAD_SHA} with ${comments.length} info comment(s)`
                       : `Submitted approving review on ${process.env.HEAD_SHA}`
                   );
-                  const label = process.env.AI_APPROVED_LABEL;
-                  await ensureLabel(label, '0E8A16', 'Approved by the AI PR reviewer (see .github/PR_REVIEW_POLICY.md)');
-                  await github.rest.issues.addLabels({ owner, repo, issue_number: pull_number, labels: [label] });
+                  try {
+                    await github.rest.issues.addLabels({
+                      owner, repo, issue_number: pull_number, labels: [process.env.AI_APPROVED_LABEL]
+                    });
+                  } catch {
+                    core.warning('Approval posted. Could not add the existing review label.');
+                  }
                 } catch (err) {
                   if (!isApprovalPolicyError(err)) throw err;
                   core.warning(`Failed to submit approving review (${err.message}); posted feedback without approval.`);
@@ -1161,31 +1070,13 @@ jobs:
               await postCommentReview();
             }
 
-            // Update reaction to success
-            await updateReactionToSuccess(github, owner, repo, pull_number);
-
       - name: Handle failure
         if: failure() && steps.review-gh-write.outputs.token
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
-        env:
-          REACTION_ID: ${{ steps.initial_reaction.outputs.reaction_id }}
         with:
           github-token: ${{ steps.review-gh-write.outputs.token }}
           script: |
             const pr_number = Number(process.env.PR_NUMBER);
-            const reaction_id = process.env.REACTION_ID;
-            if (reaction_id) {
-              try {
-                await github.rest.reactions.deleteForIssue({
-                  ...context.repo,
-                  issue_number: pr_number,
-                  reaction_id: Number(reaction_id)
-                });
-                core.info('Deleted initial reaction');
-              } catch (err) {
-                core.warning(`Failed to delete reaction: ${err.message}`);
-              }
-            }
             try {
               await github.rest.issues.createComment({
                 ...context.repo,
@@ -1197,17 +1088,33 @@ jobs:
               core.error(`Failed to post failure comment: ${err.message}`);
             }
 
-      # Close out the App-owned `PR Review` check.
+      # Close out the App-owned `PR Review` check with a dedicated short-lived
+      # `checks: write` token, including when the run fails or is cancelled.
+      - name: Mint checks write GitHub App token (finish)
+        id: review-gh-checks-finish
+        if: always() && steps.check.outputs.check_run_id
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.PR_REVIEW_GH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PR_REVIEW_GH_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-checks: write
+
       - name: Finish check run
-        if: always() && steps.check.outputs.check_run_id && steps.review-gh-write.outputs.token
+        if: always() && steps.check.outputs.check_run_id && steps.review-gh-checks-finish.outputs.token
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         env:
           CHECK_RUN_ID: ${{ steps.check.outputs.check_run_id }}
           JOB_STATUS: ${{ job.status }}
         with:
-          github-token: ${{ steps.review-gh-write.outputs.token }}
+          github-token: ${{ steps.review-gh-checks-finish.outputs.token }}
           script: |
-            const conclusion = process.env.JOB_STATUS === 'success' ? 'success' : 'failure';
+            const conclusion = process.env.JOB_STATUS === 'success'
+              ? 'success'
+              : process.env.JOB_STATUS === 'cancelled'
+                ? 'cancelled'
+                : 'failure';
             await github.rest.checks.update({
               ...context.repo,
               check_run_id: Number(process.env.CHECK_RUN_ID),
@@ -1217,7 +1124,9 @@ jobs:
                 title: `PR review ${conclusion}`,
                 summary: conclusion === 'success'
                   ? 'PR review completed and feedback posted.'
-                  : 'PR review failed — see the workflow logs.',
+                  : conclusion === 'cancelled'
+                    ? 'PR review was cancelled — see the workflow logs.'
+                    : 'PR review failed — see the workflow logs.',
               },
             });
             core.info(`Check run ${process.env.CHECK_RUN_ID} -> ${conclusion}`);
