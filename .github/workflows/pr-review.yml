@@ -113,7 +113,7 @@ jobs:
       # Secrets: PR_REVIEW_GH_APP_CLIENT_ID, PR_REVIEW_GH_APP_PRIVATE_KEY.
       - name: Mint read-only GitHub App token
         id: review-gh-read
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.PR_REVIEW_GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.PR_REVIEW_GH_APP_PRIVATE_KEY }}
@@ -128,7 +128,7 @@ jobs:
 
       - name: Mint write GitHub App token (start of run)
         id: review-gh-start
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.PR_REVIEW_GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.PR_REVIEW_GH_APP_PRIVATE_KEY }}
@@ -723,7 +723,7 @@ jobs:
       - name: Mint write GitHub App token (posting)
         id: review-gh-write
         if: always()
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.PR_REVIEW_GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.PR_REVIEW_GH_APP_PRIVATE_KEY }}
