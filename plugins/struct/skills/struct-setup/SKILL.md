@@ -24,10 +24,10 @@ Set up a Struct workspace, connect the CLI or MCP server, instrument an applicat
 
 Inspect the language, runtime version, bundler/framework, and any existing OpenTelemetry or APM setup before editing code. Read [`references/sdks.md`](references/sdks.md) for version requirements, forking workers, Next.js, existing OTel, and troubleshooting.
 
-- **Node.js / TypeScript (`@struct-ai/sdk`):** For a plain, unbundled Node app without existing OpenTelemetry or APM on Node 22.22.3+, 24.13.1+, or 26+, use the single combined preload after confirming `node -p "require.resolve('@struct-ai/sdk/start')"`:
+- **Node.js / TypeScript (`@struct-ai/sdk`):** For a plain, unbundled Node app without existing OpenTelemetry or APM on Node 22.22.3+, 24.13.1+, or 26+, use the single combined preload after confirming `node -p "require.resolve('@struct-ai/sdk/start')"`. Preserve any existing `OTEL_RESOURCE_ATTRIBUTES` entries when setting or replacing `deployment.environment.name`:
   ```bash
   export OTEL_SERVICE_NAME=checkout-api
-  export OTEL_RESOURCE_ATTRIBUTES="deployment.environment.name=development"
+  OTEL_RESOURCE_ATTRIBUTES="$(printf '%s\n' "${OTEL_RESOURCE_ATTRIBUTES:-}" | awk -F, '{for (i=1; i<=NF; i++) if ($i != "" && $i !~ /^[[:space:]]*deployment\.environment\.name=/) a[++n]=$i} END {a[++n]="deployment.environment.name=development"; for (i=1; i<=n; i++) printf "%s%s", (i>1?",":""), a[i]}')" && export OTEL_RESOURCE_ATTRIBUTES
   node --import @struct-ai/sdk/start app.mjs
   ```
   Use `node --require @struct-ai/sdk/start app.cjs` for strict-mode CommonJS apps with only CommonJS dependencies. Do not also call `struct.init()` or load individual preloads. Use the individual preloads (`register` + `observations` + `instrumentation.mjs`) only when you need programmatic `struct.init()` options (such as `observationRedactAttributes`) or an older SDK without `/start`. For bundled apps (like Next.js `withStruct`), use a build-time transform; for existing OpenTelemetry, add `structSpanProcessor()`, `structLogRecordProcessor()`, and `structMetricReader()`.
@@ -37,7 +37,7 @@ Inspect the language, runtime version, bundler/framework, and any existing OpenT
 ## 4. Scrub sensitive data before export
 
 - Keep AI prompt/response content capture off unless explicitly requested. Allowlist harmless scalars.
-- **Python:** Use `redact_attributes` or `STRUCT_REDACT_ATTRIBUTES` for matching attribute names (does not scrub log bodies, span names, or other exporters).
+- **Python:** Use `redact_attributes` or `STRUCT_REDACT_ATTRIBUTES` for matching attribute names (does not scrub log bodies, span names, ordinary metric attributes, or other exporters). Verify ordinary metric labels separately; do not assume these settings remove sensitive labels.
 - **Node.js:** Use `observationRedactAttributes` for Observation keys (via custom `instrumentation.mjs`) and OTel processors/metric views for ordinary signals. Filter unsafe log bodies at source.
 
 ## 5. Verify delivery and Observation readiness

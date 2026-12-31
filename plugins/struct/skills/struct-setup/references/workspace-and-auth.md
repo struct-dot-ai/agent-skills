@@ -13,9 +13,9 @@ Reference for `struct-setup`. Load when onboarding an unclaimed trial, managing 
 
 ## Ingest key scopes
 
-- **Claimed workspace (preferred):** Ask a workspace admin (or run with admin auth) to create a service-scoped key with shell tracing off:
+- **Claimed workspace (preferred):** Ask a workspace admin (or run with admin auth) to create a service-scoped key with shell tracing off, matching the `--grant` pair to the service and environment the application reports:
   ```bash
-  STRUCT_INGEST_KEY="$(struct keys api create --name checkout-prod --preset sdk --grant checkout-api:production)"
+  STRUCT_INGEST_KEY="$(struct keys api create --name checkout-prod --preset sdk --grant checkout-api:production)" && export STRUCT_INGEST_KEY
   ```
   For OTLP exporters or collectors without Observations, use `--preset telemetry-only`. On older CLIs without presets, use `struct keys ingest create --name <name> --grant <service>:<env>`.
 - **Unclaimed trial:** Use `struct keys ingest create --name <service>` **without `--grant`**. Temporary logins can only create keys that read Observation configuration for all services and environments in that workspace. Use this only in an isolated trial; if narrower scope is required, wait for admin claim.

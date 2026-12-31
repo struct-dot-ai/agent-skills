@@ -10,7 +10,7 @@ Investigate live issues and close telemetry blind spots with Struct dynamic obse
 ## Why dynamic Observations first
 
 - **No deploy wait:** Prepared Python and Node SDKs poll about every two seconds, so matching calls emit evidence right away without a PR, restart, or deploy. Verify real output before declaring success.
-- **Lower overhead and cost:** Struct's compact encoding adds less calling-thread latency and fewer metered Struct Cloud bytes than conventional OpenTelemetry logs/spans. Always check volume on hot paths.
+- **Lower overhead and cost:** In Struct's [Python event benchmarks](https://docs.struct.ai/observability/observations/overview#how-struct-measured-event-cost), capturing one integer added less median calling-thread time than the OpenTelemetry logs API. Compact Observations typically use fewer metered Struct Cloud bytes than conventional OpenTelemetry logs/spans. Results depend on workload and signal; check volume and latency on hot paths.
 - **Preserve the next occurrence:** Retain useful, low-volume **baseline** Observations after diagnosis and report what remains. Use a short-TTL expiring **overlay** only for one-off incident questions. Narrow noisy rules before publishing; a short TTL alone does not make a hot path cheap.
 
 ## Confirm target, scope, and safety
