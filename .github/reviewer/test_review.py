@@ -1175,3 +1175,43 @@ class Flow(unittest.TestCase):
         self.assertEqual(
             [n["decision_hash"] for n in replies], ["1" * 64, "2" * 64, ""]
         )
+
+    def test_cross_channel_discussion_id_collision_survives_collection(self):
+        base_url = f"https://github.com/{context.REPOSITORY}/pull/3"
+        self.api.rows["issues/3/comments"].append(
+            {
+                "id": 123,
+                "user": OWNER,
+                "body": "I confirm P1.",
+                "html_url": f"{base_url}#issuecomment-123",
+                "author_association": "MEMBER",
+            }
+        )
+        self.api.rows["pulls/3/comments"].append(
+            {
+                "id": 123,
+                "user": AUTHOR,
+                "body": "Inline note on the same numeric ID.",
+                "html_url": f"{base_url}#discussion_r123",
+                "author_association": "MEMBER",
+            }
+        )
+        self.api.rows["pulls/3/reviews"].append(
+            {
+                "id": 123,
+                "user": OWNER,
+                "state": "COMMENTED",
+                "body": "Review body on the same numeric ID.",
+                "html_url": f"{base_url}#pullrequestreview-123",
+                "author_association": "MEMBER",
+            }
+        )
+        _, packet = self.collect()
+        self.assertEqual(
+            [(n["kind"], n["id"]) for n in packet["comments"]],
+            [("issue", 123), ("inline", 123), ("review", 123)],
+        )
+        # Duplicate IDs within the same channel still fail closed.
+        self.api.rows["issues/3/comments"].append(dict(self.api.rows["issues/3/comments"][0]))
+        with self.assertRaisesRegex(ValueError, "Duplicate discussion IDs"):
+            self.collect()

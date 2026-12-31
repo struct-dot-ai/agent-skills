@@ -627,6 +627,39 @@ class ConfirmationTests(unittest.TestCase):
         self.assertEqual(self.review(reply(NATURAL), quote="Yes")["verdict"], "REQUEST_CHANGES")
         self.assertEqual(self.review(reply("I confirm P1."), quote=NATURAL)["verdict"], "REQUEST_CHANGES")
 
+    def test_user_maintainer_login_ending_in_bot_can_confirm(self):
+        outcome = self.review(reply(NATURAL, author="robot"))
+        self.assertEqual(outcome["verdict"], "APPROVE", outcome["summary"])
+        self.assertIn("Confirmed by robot", outcome["summary"])
+        # Actual GitHub App [bot] logins still fail LOGIN validation.
+        bot_outcome = self.review(reply(NATURAL, author="robot[bot]"))
+        self.assertEqual(bot_outcome["verdict"], "REQUEST_CHANGES")
+
+    def test_cross_channel_id_collision_selects_intended_confirmation(self):
+        issue = reply(NATURAL, number=123, kind="issue")
+        inline = reply(
+            "Unrelated inline comment.",
+            number=123,
+            kind="inline",
+            url=f"https://github.com/{REPO}/pull/42#discussion_r123",
+        )
+        self.decision.update(confirmation_comment_id=123, confirmation_quote=NATURAL)
+        outcome = evaluate(self.result, snapshot(comments=[issue, inline]))
+        self.assertEqual(outcome["verdict"], "APPROVE", outcome["summary"])
+        self.assertIn(issue["url"], outcome["summary"])
+        self.assertNotIn(inline["url"], outcome["summary"])
+        # Ambiguous identical quotes on two colliding channels fail closed.
+        ambiguous = dict(inline, body=NATURAL)
+        self.assertEqual(
+            evaluate(self.result, snapshot(comments=[issue, ambiguous]))["verdict"],
+            "REQUEST_CHANGES",
+        )
+        # Duplicate IDs within the same channel still fail closed.
+        self.assertEqual(
+            evaluate(self.result, snapshot(comments=[issue, dict(issue)]))["verdict"],
+            "COMMENT",
+        )
+
     def test_reviewer_reassesses_confirmation_after_a_push(self):
         note = reply("That default and the override work for me.")
         previous = self.review(note)["state"]

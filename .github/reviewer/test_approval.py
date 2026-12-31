@@ -151,8 +151,25 @@ class Delivery(unittest.TestCase):
                 self.assertEqual(self.submit(result=result, prior_approval=True), "superseded")
 
     def test_later_warning_replaces_an_approval_on_the_same_commit(self):
-        self.assertEqual(self.submit(prior_approval=True, result=dict(
-            sample_result(), findings=[finding()])), "superseded")
+        for enabled in (True, False):
+            for level in ("WARNING", "ERROR"):
+                with self.subTest(enabled=enabled, level=level):
+                    self.assertEqual(
+                        self.submit(
+                            enabled=enabled,
+                            prior_approval=True,
+                            result=dict(sample_result(), findings=[finding(level)]),
+                        ),
+                        "superseded",
+                    )
+        self.assertIs(
+            self.submit(
+                enabled=False,
+                prior_approval=False,
+                result=dict(sample_result(), findings=[finding("WARNING")]),
+            ),
+            False,
+        )
 
     def test_incomplete_review_preserves_blocking_finding(self):
         result = dict(sample_result(), complete=False, findings=[finding("ERROR")])

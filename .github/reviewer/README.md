@@ -65,9 +65,10 @@ links to that reply and updates the matrix. Both reviews remain comments.
    credentials out of prompts. The Action receives the model key only for the
    read-only review; the posting token is minted afterward.
 4. Set the repository variable `STRUCT_REVIEW_MODE` to `approve` for eligible
-   approvals, or `feedback` to allow comments only. Unset it and cancel
-   outstanding runs to stop the reviewer. Keep the approval controls on `main` in
-   force.
+   approvals, or `feedback` to suppress new approvals (while still superseding
+   any prior approval by this App on the same commit if a later pass finds
+   blockers). Unset it and cancel outstanding runs to stop the reviewer. Keep
+   the approval controls on `main` in force.
 
 ## Verify event delivery
 

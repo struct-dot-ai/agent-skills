@@ -35,15 +35,16 @@ account ID and current repository role at both collection and delivery.
    `in_progress` **PR Review** check run on the selected head commit.
 3. **feedback** (read-only `github.token`, `environment: struct-review`, per-PR
    concurrency with `cancel-in-progress: false`):
-   - Pins the current `main` SHA and verifies workflow continuity (that
+   - Pins the current `main` SHA, checks out the pinned `main` commit
+     (`persist-credentials: false`), and verifies workflow continuity (that
      `github.sha` is an ancestor of `main` and `.github/workflows/struct-review.yml`
      did not change).
    - Collects PR metadata, discussion, review threads, prior bot receipts, and
-     check runs via `github.token`, then checks out the pinned `main` commit and
-     fetches the PR head into `refs/remotes/pr/head` with per-command read-only
-     credentials (`persist-credentials: false`).
+     check runs via `github.token`, then fetches the PR head into
+     `refs/remotes/pr/head` with per-command read-only credentials.
    - Runs Codex (`gpt-6.1-sol` on Struct's Azure OpenAI via
-     `openai/codex-action` v1.11) read-only, with no network and no GitHub token.
+     `openai/codex-action` v1.16 with `codex-version: 0.160.1`) read-only, with
+     no network and no GitHub token.
    - Validates the structured JSON output against `.github/reviewer/schema.json`
      and binds it to the exact reviewed base/head SHAs and input fingerprint.
    - Only after validation succeeds, mints a single short-lived GitHub App token
@@ -80,7 +81,8 @@ when all of these conditions hold:
   repository.
 
 Otherwise it posts the same findings as a `COMMENT` (or `REQUEST_CHANGES` if the
-App previously approved the exact same commit and a new pass finds blockers). A PR
+App previously approved the exact same commit and a new pass finds blockers,
+including when `STRUCT_REVIEW_MODE` has since been switched to `feedback`). A PR
 from a fork, a Bot/App, or an author without current write access therefore never
 gets a bot approval, because its content could have been written to steer the
 reviewer.

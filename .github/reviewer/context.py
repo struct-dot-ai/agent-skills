@@ -187,9 +187,10 @@ def review_context(api, event, bot, *, reviewed_head=None):
                 "updated_at": note.get("updated_at") or note.get("submitted_at"),
             }
         )
-    # IDs for issue comments, review replies and reviews are separate sequences.
-    if len({n["id"] for n in discussion}) != len(discussion):
-        raise ValueError("Ambiguous discussion IDs")
+    # IDs for issue comments, review replies and reviews are separate sequences;
+    # require uniqueness within each channel rather than across channels.
+    if len({(n["kind"], n["id"]) for n in discussion}) != len(discussion):
+        raise ValueError("Duplicate discussion IDs within a channel")
     threads, metadata = api.discussion(number)
     # A PR can be edited by someone other than its author. Cross-check
     # the body and editor against GitHub, never a name quoted in the text.
