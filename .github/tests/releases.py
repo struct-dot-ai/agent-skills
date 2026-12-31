@@ -120,6 +120,13 @@ class ReleaseBuildTests(unittest.TestCase):
 
             commit_all('baseline')
 
+            codex_manifest = json.loads((root / 'plugins/struct/.codex-plugin/plugin.json').read_text('utf-8'))
+            fixture_version = codex_manifest['version']
+            major, minor, patch = fixture_version.split('.')
+            other_version = f'{major}.{minor}.{int(patch) + 1}'
+            single_name = f'struct-{fixture_version}.zip'
+            marketplace_name = f'struct-marketplace-{fixture_version}.zip'
+
             # General reproducibility on the same selected fixture revision (without --check).
             out1, out2 = base / 'out1', base / 'out2'
             r1 = run_builder('--repo', str(root), '--out', str(out1))
@@ -127,7 +134,7 @@ class ReleaseBuildTests(unittest.TestCase):
             r2 = run_builder('--repo', str(root), '--out', str(out2))
             self.assertEqual(r2.returncode, 0, r2.stderr)
             self.assertEqual(r1.stdout, r2.stdout)
-            for name in ('struct-0.5.0.zip', 'struct-marketplace-0.5.0.zip'):
+            for name in (single_name, marketplace_name):
                 self.assertEqual((out1 / name).read_bytes(), (out2 / name).read_bytes())
 
             # Flag-like --ref rejected before creating output directory.
@@ -137,13 +144,20 @@ class ReleaseBuildTests(unittest.TestCase):
             self.assertIn('Invalid Git ref', bad_ref.stderr)
             self.assertFalse(ref_out.exists())
 
-            # Symlink target in output dir and symlink output dir rejected.
-            sym_out = base / 'sym_out'
-            sym_out.mkdir()
-            (sym_out / 'struct-0.5.0.zip').symlink_to(base / 'outside')
-            bad_sym = run_builder('--repo', str(root), '--out', str(sym_out))
-            self.assertNotEqual(bad_sym.returncode, 0)
-            self.assertIn('symlink', bad_sym.stderr)
+            # Symlink at either archive destination leaves zero ZIPs written and sentinel untouched.
+            for idx, archive_name in enumerate((single_name, marketplace_name)):
+                with self.subTest(symlink_dest=archive_name):
+                    sentinel = base / f'sentinel_{idx}'
+                    sentinel_bytes = f'sentinel-{idx}'.encode('utf-8')
+                    sentinel.write_bytes(sentinel_bytes)
+                    sym_out = base / f'sym_out_{idx}'
+                    sym_out.mkdir()
+                    (sym_out / archive_name).symlink_to(sentinel)
+                    bad_sym = run_builder('--repo', str(root), '--out', str(sym_out))
+                    self.assertNotEqual(bad_sym.returncode, 0)
+                    self.assertIn('symlink', bad_sym.stderr)
+                    self.assertEqual([p.name for p in sym_out.iterdir()], [archive_name])
+                    self.assertEqual(sentinel.read_bytes(), sentinel_bytes)
 
             sym_dir = base / 'sym_dir'
             sym_dir.symlink_to(out1)
@@ -151,18 +165,20 @@ class ReleaseBuildTests(unittest.TestCase):
             self.assertNotEqual(bad_sym_dir.returncode, 0)
             self.assertIn('symlink', bad_sym_dir.stderr)
 
-            # Checksum file tampering rejected.
+            # Checksum file tampering rejected into fresh directories with zero ZIPs written.
             for label, content, expected_err in [
-                ('mismatch', '0' * 64 + '  struct-0.5.0.zip\n' + '0' * 64 + '  struct-marketplace-0.5.0.zip\n', 'Checksum mismatch'),
+                ('mismatch', f'{"0" * 64}  {single_name}\n{"0" * 64}  {marketplace_name}\n', 'Checksum mismatch'),
                 ('malformed', 'not-a-checksum-line\n', 'Malformed checksum'),
-                ('missing', '0' * 64 + '  struct-0.5.0.zip\n', 'Checksum mismatch'),
+                ('missing', f'{"0" * 64}  {single_name}\n', 'Checksum mismatch'),
             ]:
                 with self.subTest(checksum_case=label):
                     bad_file = base / f'{label}.sha256'
                     bad_file.write_text(content, encoding='utf-8')
-                    res = run_builder('--repo', str(root), '--out', str(out1), '--check', str(bad_file))
+                    check_out = base / f'check_out_{label}'
+                    res = run_builder('--repo', str(root), '--out', str(check_out), '--check', str(bad_file))
                     self.assertNotEqual(res.returncode, 0)
                     self.assertIn(expected_err, res.stderr)
+                    self.assertFalse(check_out.exists(), f'Expected no ZIP output on failed --check {label}')
 
             # Contract violations rejected WITHOUT --check and before writing any ZIPs.
             plugin = root / 'plugins/struct'
@@ -174,7 +190,7 @@ class ReleaseBuildTests(unittest.TestCase):
                 ('catalog-extra-field', root / '.claude-plugin/marketplace.json', '"source":', '"commands": [], "source":', 'entry fields'),
                 ('mcp-url', plugin / '.mcp.json', 'https://api.struct.ai/mcp', 'https://example.invalid/mcp', 'MCP configuration'),
                 ('dup-key', plugin / 'mcp.json', '"url":', '"url": "x", "url":', 'Duplicate JSON key'),
-                ('version-mismatch', plugin / '.claude-plugin/plugin.json', '"0.5.0"', '"0.5.1"', 'release version'),
+                ('version-mismatch', plugin / '.claude-plugin/plugin.json', f'"{fixture_version}"', f'"{other_version}"', 'release version'),
                 ('bad-frontmatter', plugin / 'skills/struct-observability/SKILL.md', 'name: struct-', 'name: other-', 'frontmatter'),
                 ('license', plugin / 'LICENSE', 'MIT License', 'Other License', 'MIT notice'),
                 ('broken-readme-link', root / 'README.md', '[MIT License](LICENSE)', '[Missing](docs/missing.md)', 'Broken relative link'),

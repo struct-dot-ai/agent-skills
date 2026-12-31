@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import re
@@ -99,15 +100,16 @@ def rewrite_archive_readme(raw_readme, commit, repo_url, archived_paths):
     return text.encode('utf-8')
 
 
-def write_deterministic_zip(dest, files):
-    require(not dest.is_symlink(), f'Refusing to write through symlink: {dest}')
-    with ZipFile(dest, 'w') as zf:
+def build_deterministic_zip(files):
+    buf = io.BytesIO()
+    with ZipFile(buf, 'w') as zf:
         for name, data in sorted(files.items()):
             info = ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
             info.create_system = 3
             info.external_attr = 0o100644 << 16
             zf.writestr(info, data, compress_type=ZIP_DEFLATED, compresslevel=6)
-    return hashlib.sha256(dest.read_bytes()).hexdigest()
+    payload = buf.getvalue()
+    return payload, hashlib.sha256(payload).hexdigest()
 
 
 def verify_checksum_file(path, digests):
@@ -209,17 +211,31 @@ def build_archives(repo, ref, out_dir, check_path=None):
     marketplace_files = {path: blob_cache[path] for path in required_paths}
     marketplace_files['README.md'] = archive_readme
 
-    require(not out_dir.is_symlink(), f'Refusing to write into symlink directory: {out_dir}')
-    out_dir.mkdir(parents=True, exist_ok=True)
     single_name = f'struct-{version}.zip'
     marketplace_name = f'struct-marketplace-{version}.zip'
+    single_bytes, single_digest = build_deterministic_zip(single_files)
+    marketplace_bytes, marketplace_digest = build_deterministic_zip(marketplace_files)
+    archives = (
+        (single_name, single_bytes),
+        (marketplace_name, marketplace_bytes),
+    )
     digests = {
-        single_name: write_deterministic_zip(out_dir / single_name, single_files),
-        marketplace_name: write_deterministic_zip(out_dir / marketplace_name, marketplace_files),
+        single_name: single_digest,
+        marketplace_name: marketplace_digest,
     }
 
     if check_path is not None:
         verify_checksum_file(check_path, digests)
+
+    # Preflight the output directory and every destination before writing any bytes.
+    require(not out_dir.is_symlink(), f'Refusing to write into symlink directory: {out_dir}')
+    for name, _ in archives:
+        dest = out_dir / name
+        require(not dest.is_symlink(), f'Refusing to write through symlink: {dest}')
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for name, payload in archives:
+        (out_dir / name).write_bytes(payload)
 
     return commit, digests
 
