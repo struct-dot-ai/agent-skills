@@ -5,30 +5,51 @@ Each downloadable GitHub release attaches two separately packaged ZIP archives:
 
 - **Single-plugin archive** (`struct-<version>.zip`, for example
   `struct-0.5.0.zip`): contains the `struct-observability` skill, the portable
-  `mcp.json` connection configuration for the hosted Struct endpoint, icons and license.
+  `plugin.json` and `mcp.json` connection configuration for the hosted Struct
+  endpoint, icons and license.
 - **Marketplace archive** (`struct-marketplace-<version>.zip`, for example
   `struct-marketplace-0.5.0.zip`): includes the client marketplace catalogs
   (`.agents/plugins/marketplace.json`, `.claude-plugin/marketplace.json` and
   `.cursor-plugin/marketplace.json`) alongside the plugin files and a README
   describing installation from an extracted directory.
 
+## Building the release archives
+
+Both archives are built deterministically from Git blobs using Python's standard
+library only (sorted archive entries, fixed `1980-01-01 00:00:00` timestamps,
+Unix mode `0644`, and `DEFLATE` level 6).
+
+For Struct 0.5.0 the reviewed source tree is commit
+`dbfa198b277def624f8e0589a87ec7cda83312bf` (which includes the `STRUCT_MODE` +
+custom address skill update from PR #18 and the distribution validation/reviewer
+hardening from PR #15). From a clean checkout of this repository, rebuild both
+ZIPs and verify them against the approved checksum file:
+
+```sh
+python3 -I .github/releases/build.py \
+  --ref dbfa198b277def624f8e0589a87ec7cda83312bf \
+  --out ./dist \
+  --check .github/releases/struct-v0.5.0.sha256
+```
+
 ## Second-maintainer checksum review
 
 Before publishing a release, have a second maintainer review the versioned
-checksum file in a pull request. That reviewer should independently inspect both
-archives' contents, compare them to the proposed source revision, confirm all
-MCP connection configurations point to the same hosted Struct endpoint
-(`https://api.struct.ai/mcp`), and install both packages in clean profiles. A
-filename or a matching version alone does not establish which bytes were
-reviewed.
+checksum file in a pull request. That reviewer should independently rebuild or
+inspect both archives' contents, compare them to the proposed source revision,
+confirm all MCP connection configurations point to the same hosted Struct
+endpoint (`https://api.struct.ai/mcp`), and install both packages in clean
+profiles. A filename or a matching version alone does not establish which bytes
+were reviewed.
 
-For Struct 0.5.0 the reviewed source is commit
-`cae74e772ac31fec91b93788e3769407042b81ce`. From a directory holding both ZIPs,
-run this command with the checksum file from the approved default branch:
+From a directory holding both ZIPs (such as `./dist`), verify the digests with
+the checksum file from the approved default branch:
 
 ```sh
 sha256sum --check /path/to/agent-skills/.github/releases/struct-v0.5.0.sha256
 ```
+
+On macOS, use `shasum -a 256 --check` in place of `sha256sum --check`.
 
 ## Required pre-release workflow rehearsal
 
@@ -109,7 +130,7 @@ out of evidence.
 ## Publishing the release
 
 An authorized publisher should create a draft release at the reviewed source
-commit (tag `struct-v0.5.0` at `cae74e772ac31fec91b93788e3769407042b81ce`),
+commit (tag `struct-v0.5.0` at `dbfa198b277def624f8e0589a87ec7cda83312bf`),
 attach the verified files, check the draft, then publish with immutable releases
 enabled. Download both public files and run the same `sha256sum --check` command
 before linking them from documentation. Stop on a mismatch. Report concerns
