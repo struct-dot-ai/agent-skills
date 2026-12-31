@@ -4,9 +4,11 @@ Client plugin marketplace installs from GitHub use the repository tree directly.
 Each downloadable GitHub release attaches two separately packaged ZIP archives:
 
 - **Single-plugin archive** (`struct-<version>.zip`, for example
-  `struct-0.5.0.zip`): contains the `struct-observability` skill, the portable
-  `plugin.json` and `mcp.json` connection configuration for the hosted Struct
-  endpoint, icons and license.
+  `struct-0.5.0.zip`): contains the packaged skills (`struct-setup`,
+  `struct-debug`, `struct-query`, their `references/` files, and the deprecated
+  `struct-observability` pointer in `0.6.0`; `struct-observability` only in
+  `0.5.0`), the portable `plugin.json` and `mcp.json` connection configuration
+  for the hosted Struct endpoint, icons and license.
 - **Marketplace archive** (`struct-marketplace-<version>.zip`, for example
   `struct-marketplace-0.5.0.zip`): includes the client marketplace catalogs
   (`.agents/plugins/marketplace.json`, `.claude-plugin/marketplace.json` and
