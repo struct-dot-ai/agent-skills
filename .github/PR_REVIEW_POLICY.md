@@ -1,133 +1,80 @@
-# AI pull request review
+# Automated pull request approvals
 
-This repository has an AI reviewer, the **PR Review** workflow
-([`workflows/pr-review.yml`](./workflows/pr-review.yml)). It reads a pull request, posts findings as review comments, and
-approves when it finds nothing that blocks. **It never replaces a human:** every
-path here is in [`CODEOWNERS`](./CODEOWNERS), so a listed maintainer must approve
-every PR before it can merge.
+A standard change may receive an approval from Struct Review. A human decides whether
+to merge and performs publication. Every change outside the standard class needs an
+independent human reviewer. Because [`.github/CODEOWNERS`](CODEOWNERS) covers every
+path in this repository, **the bot's approval is never enough to merge**: a listed
+human code owner must approve every pull request before merge.
 
-## How to start a review
+## Classification
 
-Start a comment on the PR's Conversation tab with `/review`. Add optional
-instructions after the command. Opening a PR or pushing a new commit does not
-start a review. Inline review comments and review bodies do not start one either.
+The trusted workflow on `main` uses the current pull request files and repository roles.
+The author cannot mark a change as standard. All of these conditions must hold.
 
-A GitHub User account with write, maintain or admin permission can request a review.
-This applies to both branches and forks. GitHub Bot accounts cannot start reviews.
-Account type alone cannot distinguish manual activity from automation acting
-through a user account.
-The workflow checks current repository permissions even for organization members.
+- The contributor has Write, Maintain or Admin access and proposes a branch in this
+  repository. Only a human with **Maintain or Admin** access can request the paid
+  review. PRs opened by any GitHub App or bot get comments on maintainer request,
+  never an automated approval.
+- Allow at most 1,000 additions plus deletions. Exclude only verified prose under
+  the repository's top-level `docs/` directory in Markdown, MDX, reStructuredText
+  or plain text. For renames and copies both paths and both versions must qualify.
+  Count scripts, executable documentation and code moved into or out of `docs/`.
+  Review the entire diff. A missing patch prevents approval.
+- For each changed product or architecture rule check current maintainer confirmation
+  in the description or discussion. An author with Maintain or Admin access may
+  confirm intent. Require explicit human confirmation. An authorized App may relay
+  it as that maintainer's GitHub user. Ask once per missing choice, inline where possible.
+- [Review](REVIEW.md) and [verification](VERIFYING.md) must establish
+  clear intent, adequate evidence and no warnings or errors. Assess open
+  discussions on their merits. Informational notes are allowed. A filename or
+  ownership rule alone never withholds a bot approval. GitHub enforces human
+  code-owner approval separately. Trusted code selects the review event.
 
-## What the reviewer does
+## Enforcement and evidence
 
-1. The **authorize** job checks the rules above. It has no secrets.
-2. The **pr-review** job saves PR metadata, comments, reviews, commits and
-   checks to files, checks out the **base** commit, opens an `in_progress`
-   `PR Review` check on the PR's head commit using a short-lived `checks: write`
-   App token, and revokes both pre-review tokens. A failure to confirm
-   revocation stops the review.
-3. Codex (`gpt-6.1-sol` on Struct's Azure OpenAI) reviews the three-dot diff
-   between the base and the PR. It runs read-only, with no network and no GitHub
-   token.
-4. After Codex exits, trusted steps mint short-lived App tokens to post the
-   result as the review App (`struct-review[bot]`, `pull-requests: write`) and
-   complete the `PR Review` check run (`checks: write`). Each finding starts
-   with ℹ️ **INFO**, ⚠️ **WARNING** or ❌ **ERROR**.
+The [workflow](workflows/struct-review.yml) checks the requester's identity and
+permissions and pins the base and head at collection. A merge into `main` during
+analysis leaves the comparison unchanged. Before posting, the reviewer rechecks
+authority, cited evidence, the target branch and the current PR head. A push
+during analysis limits the result to feedback on the original commit.
+[Eligibility](reviewer/verdict.py) and [delivery](reviewer/run.py) are separate from
+the model. For a complete eligible review, delivery checks current WARNING and
+ERROR findings, including those outside the diff. The reviewer interprets natural
+language in the full discussion, including earlier bot questions. Delivery verifies
+the source and current maintainer authority for each cited confirmation. Missing
+or unverifiable confirmation produces a warning. The reviewer must report every
+material evidence gap or unclear choice as a finding. The collapsed verification
+table explains the evidence. Its cells, earlier findings and open thread status
+do not independently select the verdict. Each complete pass reassesses the diff.
 
-## When the bot approves
+[Audit main protections](reviewer/rollout.py) separately. GitHub enforces configured
+CI (**Plugin validation**), merge queue, stale review dismissal, conversation
+resolution and code-owner requirements at merge. Check that the approved commit
+is still current. A later adverse review supersedes an earlier approval of the same
+commit by requesting changes. Missing permissions, incomplete review or an outage
+cannot grant approval.
 
-The `PR Review` check on the PR's head commit (owned by `struct-review[bot]`)
-tracks progress (`in_progress` to `success`, `failure`, or `cancelled`). The
-reviewer posts its decision directly on the PR and attempts to add the existing
-`ai-approved` label after approval. Only the review on the current revision is
-authoritative.
+Search for `label:ai-approved` to find previously approved PRs. A successful PR Review
+check or a thumbs-up reaction indicates delivery. Only a verified `APPROVED` review
+receipt establishes approval.
+For each change use the PR's review history to verify the App account, approved
+commit, review verdict, verification table and any human approvals. Check the current
+head and required checks before merging. A workflow success or an older approval
+alone is insufficient. The Actions run and the merge commit provide the execution
+and integration records. Cited Actions tests must match a successful relevant job
+on the reviewed head. Local results can also establish coverage. A pending check or
+missing protection alone cannot produce a request for changes.
 
-The bot posts an **APPROVE** review when all these conditions hold.
+The `main` ruleset permits a designated user to bypass rules through a pull request.
+The reviewer cannot exercise this exception. For each use record the actor, PR, reason,
+compensating review and outcome, and include it in the quarterly assessment. Follow the
+[operator guide](reviewer/README.md) to configure, disable approvals, or request another
+review.
 
-- no finding is a WARNING or ERROR (INFO notes ride along on the approval);
-- at most 1,000 lines changed (additions plus deletions; files inside any
-  `docs/` folder do not count);
-- the PR's latest commit is still the one it reviewed;
-- the PR's branch is in this repository and its author has a GitHub User account with
-  write, maintain or admin permission.
+## Quarterly review
 
-Otherwise it posts the same findings as a comment. A PR from a fork or from an
-author without current write access therefore never gets a bot approval, because
-its content could have been written to steer the reviewer.
-
-**The bot's approval is never enough to merge.** The `main` ruleset requires a
-code-owner review, `CODEOWNERS` assigns every path to human maintainers, and
-GitHub never counts an App's approval as a code-owner review.
-The ruleset also dismisses approvals when new commits are pushed, and
-requires every review conversation to be resolved before merge, so resolve the
-bot's INFO comments too.
-
-## Live verification
-
-A PR that changes behavior should show the change running for real, or in the
-closest simulation possible, beyond unit tests and CI. Add a
-`## Live verification` section to the PR description with the method,
-environment, steps and results. The reviewer reports a WARNING when that is
-missing or does not cover what the diff changed, and an ERROR when the evidence
-shows credentials, tokens or real customer data. For changes to documentation,
-tests, comments or formatting only, write
-`Live verification: not needed — <reason>`.
-
-For workflow changes, run `python3 -I .github/tests/distribution.py` and
-`node .github/tests/review.cjs` locally and rehearse live GitHub event, token
-and App-posting behavior in an isolated public repository (see
-[`.github/releases/README.md`](./releases/README.md)). Live verification for a
-skill change is installing the skill in a coding agent, running the task it
-describes, and showing what the agent did.
-
-## Plugin validation
-
-[Plugin validation](./workflows/distribution.yml) checks the marketplace
-catalogs, manifests, MCP settings, packaged files, skill header and license.
-It runs on same-repository PRs, merge groups and pushes to main. Fork PRs
-skip the PR job. The queued merge must pass validation. Before enabling
-the workflow, follow the [repository controls](./releases/README.md#repository-controls-and-rehearsal).
-A skipped PR job alone gives no evidence about package contents.
-
-## Safety in a public repository
-
-- **Maintainer review for forks.** A PR conversation comment runs the
-  default-branch workflow. The authorization job has read-only access and no
-  review credentials. The review job runs only after authorization.
-- **Nothing from the PR is executed.** The job checks out the base branch, reads
-  the PR as git objects, and installs or builds nothing. Codex loads its
-  instruction files and config from the base branch, never from the PR.
-- **Minimal tokens.** The workflow uses a read-only default token and scopes
-  each App token to this repository. Write tokens are minted only outside
-  inference and split by least privilege: `checks: write` only for the
-  `PR Review` check run, and `pull-requests: write` only for posting feedback
-  after the model exits. Pre-review tokens (including the start check token)
-  are revoked with verified HTTP 204 responses before Codex starts. Invalid
-  model output produces a failure notice without posting the raw response. The
-  Azure OpenAI key stays in the Codex action's proxy.
-- **Prompt injection is the remaining exposure.** The diff, description and
-  comments are text the model reads, and anyone can write them. Crafted text
-  could make the reviewer miss a problem, write a misleading summary, or post an
-  odd comment as the bot. It cannot reach secrets, the network or the
-  repository. The bot never approves a fork PR or a PR from an author without
-  current write access, a human code owner must approve every PR, and approvals
-  are dismissed on push.
-  The reviewer is told to report instructions aimed at it as an ERROR.
-
-## Setup and failures
-
-Organization secrets, shared with this repository:
-`PR_REVIEW_GH_APP_CLIENT_ID`, `PR_REVIEW_GH_APP_PRIVATE_KEY` (the review App)
-and `AZURE_OPENAI_KEY`. The App needs Pull requests and Checks write access,
-plus read access to Contents, Metadata and Issues. No App token needs Contents
-or Issues write access. Keep the default Actions token read-only. Without the
-organization variable `PR_REVIEW_BOT`, the workflow assumes the review App's
-login is `struct-review[bot]`.
-
-| Symptom | Cause | Fix |
-|---|---|---|
-| `/review` does nothing | Commenter not accepted, or the comment is not on a PR | Read the authorize job's notice |
-| Setup stops before review | App permission, configuration or revocation failure | Inspect the failed Actions step and confirm the installation scope |
-| "PR review failed" comment | Codex error, malformed output or posting failure | Read the run log, fix, comment `/review` |
-| "The PR head moved" | A push landed while the review started | Comment `/review` again |
-| "Not approving: reviewed … but HEAD is now …" | A push landed during the review | Comment `/review` again |
+At least quarterly, maintainers review the line threshold, protected paths and effective
+rules, count human and automated approvals, and examine exceptions, reverts and incidents
+associated with automated review. Sample merged PRs against their reviewed revisions
+and supporting evidence. Record the period, reviewers, results and follow-up owners in
+the organization's compliance records.

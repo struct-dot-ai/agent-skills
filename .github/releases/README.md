@@ -32,45 +32,33 @@ sha256sum --check /path/to/agent-skills/.github/releases/struct-v0.5.0.sha256
 
 ## Required pre-release workflow rehearsal
 
-Local mocked tests (`node .github/tests/review.cjs`) verify the workflow's
-embedded JavaScript branches and static YAML invariants, but they cannot prove
-GitHub's runtime event filtering, job-level `if` evaluation, live permission
-lookups with the `authorize` job's `GITHUB_TOKEN` (`pull-requests: read`), or
+Local offline tests (`python3 -I .github/tests/distribution.py`,
+`python3 -I .github/reviewer/mapper.py check --root .`,
+`python3 -B -m unittest discover -s .github/reviewer`, and
+`python3 -B .github/reviewer/test_trial.py`) verify the distribution checks,
+workflow structure, authorization logic and review delivery policy, but they
+cannot prove GitHub's runtime event filtering, live permission lookups or
 end-to-end execution of the pinned Actions and review App tokens.
 
-Before relying on workflow changes in production and before publishing the
-release, rehearse the head `.github/workflows/pr-review.yml` on the default
-branch of an isolated public repository with equivalent job permissions and a
-dedicated test GitHub App (keeping `authorize` free of review secrets):
+Before relying on review workflow changes in production and before publishing
+the release, verify `.github/workflows/struct-review.yml` following the
+[operator guide](../reviewer/README.md#verify-event-delivery):
 
-1. Open both a same-repository pull request and a fork pull request.
-2. Submit `/review` and `/review <note>` on the PR Conversation tab as a user
-   with current `write`, `maintain` or `admin` access, and as a user with
-   `read`, `triage` or no repository access.
-3. Exercise a bot `/review` on a same-repository PR (must be refused), a bot
-   `/review` on a fork PR (must be refused), and requests from excluded bots
-   (`dependabot[bot]` and the configured `PR_REVIEW_BOT`).
-4. Exercise unsupported commands and surfaces: `/reviewer`, a non-leading
-   `/review`, a non-PR issue comment, an inline review comment, and a review
-   body.
-5. Confirm and record sanitized outcomes (no tokens or secrets):
-   - Only permitted conversation requests reach `pr-review`; rejected and
-     unsupported requests never mint App tokens.
-   - Live `getCollaboratorPermissionLevel` calls succeed with both the
-     `authorize` job token and the posting App token.
-   - Accepted runs execute the pinned Actions, open and complete the
-     `PR Review` check on the reviewed head SHA with `success`, and post
-     feedback on the PR.
-   - All pre-review App tokens (the read token and the `checks: write` start
-     token) are revoked with HTTP 204 before inference. Write tokens are split
-     by scope (`checks: write` for check runs, `pull-requests: write` for
-     posting) and minted only outside inference. Verify a failed revocation
-     stops the review, cancelled/failed runs still complete the check run, and
-     a malformed response never appears as a raw comment.
-   - Zero-blocking-finding runs post `APPROVE` only for
-     same-repository PRs whose author has current write/maintain/admin access
-     and has a GitHub User account. Forks, bots and authors without write access receive
-     comments only.
+1. Confirm `STRUCT_REVIEW_MODE` is configured as intended (`feedback` for
+   rehearsal, `approve` for eligible approvals) and that the `struct-review`
+   environment is restricted to `main`.
+2. Verify `/review` and `/review <full-head-sha>` on a ready pull request:
+   - Only a human user with current `maintain` or `admin` permission can start
+     a review; `write`, `triage`, `read`, none and Bot accounts are ignored.
+   - Opening a PR, marking it ready or pushing commits never starts a review.
+   - External contributors, forks and PRs opened by any GitHub App receive
+     comments only, never an automated approval.
+   - Eligible same-repository PRs from contributors with current write,
+     maintain or admin permission receive `APPROVE` + `ai-approved` only in
+     `approve` mode when there are no warnings, errors, unconfirmed decisions
+     or size/completeness holds.
+3. Audit the `main` branch ruleset with
+   `gh api repos/struct-dot-ai/agent-skills/rules/branches/main | python3 .github/reviewer/rollout.py`.
 
 ## Repository controls and rehearsal
 

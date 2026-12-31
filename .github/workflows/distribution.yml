@@ -126,3 +126,9 @@ jobs:
                   'Include the project MIT notice')
           print('Validated Struct', version, 'for three marketplaces')
           PY
+      - name: Run distribution and reviewer tests
+        shell: bash
+        run: |
+          python3 -I .github/tests/distribution.py
+          python3 -I .github/reviewer/mapper.py check --root .
+          python3 -B -m unittest discover -s .github/reviewer
