@@ -23,7 +23,7 @@ the revision through GitHub's review metadata.
 | Plugin manifests or marketplace catalogs | Run `python3 -I .github/tests/distribution.py` and install the plugin from a local directory in the affected client(s). |
 | Python environment checker (`python/v*/struct-python-check.py`) | Run the script with a target Python interpreter against both a healthy environment and a mismatched/failing environment. Show exit codes, redacted default output, and that the SHA-256 matches `README.md`. Never edit published `python/v1/`, `python/v2/`, or `python/v3/` files. |
 | Release checksums (`.github/releases/`) | Verify both archives with `sha256sum --check` and inspect archive contents and MCP endpoints per [`.github/releases/README.md`](releases/README.md). |
-| Review bot or CI workflow (`.github/workflows/`, `.github/reviewer/`, `.github/tests/`) | Run the offline test suites below and link a CI run exercising the changed checks. |
+| Review bot or CI workflow (`.github/workflows/`, `.github/reviewer/`, `.github/tests/`) | Run the offline suites and relevant CI checks. For hosted reviewer changes, also rehearse the candidate on a disposable default branch and record authorized and rejected requests, the reviewed SHA, App review receipts, and check/reaction cleanup per [the operator guide](reviewer/README.md#verify-event-delivery). |
 
 ## Local checks
 

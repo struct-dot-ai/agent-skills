@@ -20,9 +20,11 @@ class Rollout(unittest.TestCase):
                 "parameters": {"required_status_checks": [status]},
             },
         ]
-        self.assertEqual(missing_requirements(rules), ["stale review dismissal"])
+        self.assertEqual(missing_requirements(rules), ["merge queue", "stale review dismissal"])
         self.assertTrue(current_approval(review, "a" * 40))
         params["dismiss_stale_reviews_on_push"] = True
+        self.assertEqual(missing_requirements(rules), ["merge queue"])
+        rules.append({"type": "merge_queue", "parameters": {"merge_method": "SQUASH"}})
         self.assertFalse(missing_requirements(rules))
         self.assertTrue(current_approval(review, "a" * 40))
         self.assertFalse(current_approval(review, "b" * 40))
@@ -33,4 +35,4 @@ class Rollout(unittest.TestCase):
         status["integration_id"] = 123
         self.assertEqual(missing_requirements(rules), ["GitHub Actions Plugin validation"])
         self.assertTrue(current_approval(review, "a" * 40))
-        self.assertEqual(len(missing_requirements([])), 5)
+        self.assertEqual(len(missing_requirements([])), 6)

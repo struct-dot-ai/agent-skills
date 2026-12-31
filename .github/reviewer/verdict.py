@@ -371,6 +371,7 @@ def matrix(result, old, state, updates):
         key, change = row["key"], row["change"]
         title = md(row["title"])
         decision = by_key.get(row["decision_key"])
+        require(not row["decision_key"] or decision is not None)
         if decision:
             title += f" ({decision['id']})"
         gaps, columns = evidence_gaps(row), []

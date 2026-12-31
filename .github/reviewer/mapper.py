@@ -150,8 +150,6 @@ def _anchors(lines):
             slug = re.sub(r"[^\w -]", "", title).replace(" ", "-")
             rule = RULE.fullmatch(line)
             anchors[slug] = rule[1] if rule else None
-            if rule:
-                anchors[rule[1].lower()] = rule[1]
     return anchors
 
 

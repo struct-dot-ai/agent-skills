@@ -300,11 +300,13 @@ class MapperTest(unittest.TestCase):
         write(self.base, ARCH, page(SOURCE, "QUEUE-2", GAP))
         link = "../architecture/queue.md"
         write(
-            self.base, PRODUCT, page() + f"\n[QUEUE-2]({link}#queue-2--request-limits) [here](#intake-1)"
+            self.base, PRODUCT, page() + f"\n[QUEUE-2]({link}#queue-2--request-limits) [here](#intake-1--request-limits)"
         )
         check(self.base)
         for ref in (
-            f"[QUEUE-3]({link}#queue-2)",
+            f"[QUEUE-3]({link}#queue-2--request-limits)",
+            f"[QUEUE-2]({link}#queue-2)",
+            "[here](#intake-1)",
             f"[missing]({link}#queue-3)",
             "[here](#lost)",
             "[broken](missing.md)",

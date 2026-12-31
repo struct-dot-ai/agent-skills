@@ -53,9 +53,11 @@ and updates the matrix. Both reviews remain comments.
    and the existing organization variable `PR_REVIEW_BOT` (for example
    `struct-review[bot]`, overridable via `STRUCT_REVIEW_APP_SLUG`). Confirm the
    installation owner, identity and repository selection before testing.
-3. The workflow uses the approved Azure OpenAI resource (`homestead-ai-eastus2` by
-   default, overridable via `STRUCT_REVIEW_AZURE_RESOURCE`) with a deployment named
-   `gpt-6.1-sol` and authenticates with `AZURE_OPENAI_KEY`. Actions logs are public
+3. Use an approved Azure OpenAI resource with a deployment named `gpt-6.1-sol`.
+   Set `STRUCT_REVIEW_AZURE_RESOURCE` (at the organization, repository, or
+   `struct-review` environment level) to the resource name; the workflow fails
+   closed if it is unset. Authentication reuses the existing organization secret
+   `AZURE_OPENAI_KEY`. Actions logs are public
    and can include Codex's commands, excerpts and final output.
    Use public repository evidence only. Keep private evidence and credentials out of prompts.
    The Action receives the model

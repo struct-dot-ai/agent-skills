@@ -316,6 +316,12 @@ class PolicyTests(unittest.TestCase):
             self.row["change"] = change
             self.assertEqual(evaluate(self.result, snapshot())["verdict"], "APPROVE")
 
+    def test_dangling_decision_key_withholds_approval(self):
+        self.row["decision_key"] = "timeout"
+        response = evaluate(self.result, snapshot())
+        self.assertEqual(response["verdict"], "COMMENT")
+        self.assertIn("Incomplete", response["summary"])
+
     def test_missing_inputs_block_but_thread_state_alone_does_not(self):
         for key in ("description", "checks", "threads"):
             packet = snapshot()

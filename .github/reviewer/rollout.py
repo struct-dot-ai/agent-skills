@@ -11,6 +11,7 @@ def missing_requirements(rules):
         "code owners",
         "conversation resolution",
         "stale review dismissal",
+        "merge queue",
         "GitHub Actions Plugin validation",
     }
     for rule in rules:
@@ -25,6 +26,8 @@ def missing_requirements(rules):
             ):
                 if params.get(key) is True:
                     required.discard(name)
+        if rule["type"] == "merge_queue":
+            required.discard("merge queue")
         if rule["type"] == "required_status_checks" and any(
             check.get("context") == "Plugin validation" and check.get("integration_id") == 15368
             for check in params.get("required_status_checks", [])
