@@ -14,9 +14,6 @@ CONTRACT_PATH = Path(__file__).resolve().parents[1] / 'distribution_contract.py'
 MARKETPLACE_ROOT_FILES = (
     'README.md',
     'LICENSE',
-    '.agents/plugins/marketplace.json',
-    '.claude-plugin/marketplace.json',
-    '.cursor-plugin/marketplace.json',
 )
 OMITTED_README_LINKS = (
     'python/v3/struct-python-check.py',
@@ -139,6 +136,7 @@ def build_archives(repo, ref, out_dir, check_path=None):
 
     required_paths = [
         *MARKETPLACE_ROOT_FILES,
+        *CONTRACT.CATALOG_PATHS,
         *(f'{plugin_prefix}{rel}' for rel in sorted(CONTRACT.EXPECTED_PLUGIN_FILES)),
     ]
     for path in required_paths:

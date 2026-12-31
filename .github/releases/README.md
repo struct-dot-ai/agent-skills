@@ -15,9 +15,9 @@ Each downloadable GitHub release attaches two separately packaged ZIP archives:
 
 ## Building the release archives
 
-Both archives are built deterministically from Git blobs using Python's standard
-library only (sorted archive entries, fixed `1980-01-01 00:00:00` timestamps,
-Unix mode `0644`, and `DEFLATE` level 6). The builder validates the selected
+Both archives are built deterministically from Git blobs using Python 3.10 or later
+and its standard library only (sorted archive entries, fixed `1980-01-01 00:00:00`
+timestamps, Unix mode `0644`, and `DEFLATE` level 6). The builder validates the selected
 commit against the shared distribution contract (`.github/distribution_contract.py`)
 before writing any archive, and rewrites omitted relative `README.md` links (such
 as `python/v3/struct-python-check.py`) to the pinned source commit on GitHub so
