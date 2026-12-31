@@ -142,22 +142,48 @@ def _prose(lines, start=0):
         raise ValueError("unclosed code fence or comment")
 
 
+SETEXT = re.compile(r"^[ ]{0,3}(?:=+|-+)[ \t]*$")
+NON_SETEXT_TEXT = re.compile(r"^[ ]{0,3}(?:#+[ \t]|>|[-*+][ \t]|\d+[.)][ \t]|\|)")
+
+
 def _anchors(lines):
     anchors = {}
     counts = {}
-    for _, line in _prose(lines):
+
+    def record(heading, rule_id=None):
+        title = LINK.sub(r"\1", heading).lower()
+        base = re.sub(r"[^\w -]", "", title).replace(" ", "-")
+        seen = counts.get(base, 0)
+        slug = base if seen == 0 else f"{base}-{seen}"
+        while slug in anchors:
+            seen += 1
+            slug = f"{base}-{seen}"
+        counts[base] = seen + 1
+        anchors[slug] = rule_id
+
+    start = 0
+    if lines and lines[0].strip() == "---" and "---" in lines[1:]:
+        start = lines.index("---", 1) + 1
+
+    prev = None
+    for number, line in _prose(lines, start):
         if match := re.match(r"^#{1,6}[ \t]+(.+)", line):
             heading = re.sub(r"(?:^|[ \t]+)#+[ \t]*$", "", match[1].strip())
-            title = LINK.sub(r"\1", heading).lower()
-            base = re.sub(r"[^\w -]", "", title).replace(" ", "-")
-            seen = counts.get(base, 0)
-            slug = base if seen == 0 else f"{base}-{seen}"
-            while slug in anchors:
-                seen += 1
-                slug = f"{base}-{seen}"
-            counts[base] = seen + 1
             rule = RULE.fullmatch(re.sub(r"[ \t]+#+[ \t]*$", "", line.rstrip()))
-            anchors[slug] = rule[1] if rule else None
+            record(heading, rule[1] if rule else None)
+            prev = None
+            continue
+        if (
+            prev is not None
+            and number == prev[0] + 1
+            and SETEXT.fullmatch(line)
+            and not NON_SETEXT_TEXT.match(prev[1])
+            and not SETEXT.fullmatch(prev[1])
+        ):
+            record(prev[1].strip())
+            prev = None
+            continue
+        prev = (number, line)
     return anchors
 
 

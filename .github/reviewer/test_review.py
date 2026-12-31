@@ -1215,3 +1215,31 @@ class Flow(unittest.TestCase):
         self.api.rows["issues/3/comments"].append(dict(self.api.rows["issues/3/comments"][0]))
         with self.assertRaisesRegex(ValueError, "Duplicate discussion IDs"):
             self.collect()
+
+    def test_shared_patch_parser_drives_hunks_and_completeness(self):
+        from findings import parse_patch
+        from verdict import complete_patch
+
+        patch_text = (
+            "@@ -1,2 +1,3 @@ def f():\n context\n-old\n+new1\n+new2\n"
+            r"\ No newline at end of file" + "\n"
+            "@@ -10,1 +11,0 @@\n-removed"
+        )
+        parsed = parse_patch(patch_text)
+        self.assertTrue(parsed.complete)
+        self.assertEqual((parsed.additions, parsed.deletions), (2, 2))
+        self.assertEqual(parsed.hunks, [(1, 4, {2, 3})])
+        self.assertEqual(right_hunks(patch_text), parsed.hunks)
+        self.assertTrue(complete_patch(patch_text, (2, 2)))
+        self.assertFalse(complete_patch(patch_text, (2, 1)))
+
+        for bad in (
+            "",
+            "+line without header",
+            "@@ -1,2 +1,2 @@\n-old\n+new",
+            "@@ -1,1 +1,1 @@\n-old\n+new\ngarbage",
+        ):
+            with self.subTest(bad=bad):
+                self.assertFalse(parse_patch(bad).complete)
+                self.assertEqual(right_hunks(bad), [])
+                self.assertFalse(complete_patch(bad, (1, 1)))

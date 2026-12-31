@@ -360,18 +360,28 @@ class MapperTest(unittest.TestCase):
     def test_cross_links_and_rule_references(self):
         write(self.base, ARCH, page(SOURCE, "QUEUE-2", GAP))
         guide = "docs/retry.md"
-        write(self.base, guide, "# Guide\n\n## Retry ##\n\nFirst.\n\n## Retry\n\nSecond.\n")
+        write(
+            self.base,
+            guide,
+            "---\ntitle: Retry Guide\n---\n\n"
+            "Overview\n========\n\n"
+            "## Retry ##\n\nFirst.\n\n"
+            "Retry\n-----\n\nSecond.\n\n"
+            "Paragraph before thematic break.\n\n---\n",
+        )
         link = "../architecture/queue.md"
         write(
             self.base,
             PRODUCT,
             page()
             + f"\n[QUEUE-2]({link}#queue-2--request-limits) [QUEUE-2]({link}) [here](#intake-1--request-limits)"
-            + f" [first](../../{guide}#retry) [second](../../{guide}#retry-1)",
+            + f" [overview](../../{guide}#overview) [first](../../{guide}#retry) [second](../../{guide}#retry-1)",
         )
         check(self.base)
         for ref in (
             "[here](#intake-1)",
+            f"[frontmatter](../../{guide}#title-retry-guide)",
+            f"[thematic](../../{guide}#paragraph-before-thematic-break)",
             f"[bad-atx](../../{guide}#retry-)",
             f"[bad-dup](../../{guide}#retry-2)",
             f"[QUEUE-3]({link}#queue-2--request-limits)",

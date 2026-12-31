@@ -28,42 +28,65 @@ class Revision:
             raise ValueError("The reviewed pull request changed or closed")
 
 
-def right_hunks(patch):
-    """Return complete right-side hunk intervals and the additions in each."""
+@dataclass(frozen=True)
+class ParsedPatch:
+    complete: bool
+    hunks: list
+    additions: int
+    deletions: int
+
+
+def parse_patch(patch):
+    """Parse unified diff hunks into right-side intervals, counts and completeness."""
     if not patch:
-        return []
+        return ParsedPatch(False, [], 0, 0)
     hunks = []
-    old = new = 0
+    old = new = additions = deletions = 0
     start = cursor = None
-    additions = set()
+    added = set()
+    saw_hunk = False
     for line in patch.rstrip("\n").split("\n"):
         header = HUNK.fullmatch(line)
         if header:
             if old or new:
-                return []
+                return ParsedPatch(False, [], 0, 0)
+            saw_hunk = True
             old = int(header[2] or 1)
             new = int(header[4] or 1)
             start = cursor = int(header[3])
-            additions = set()
+            added = set()
+            if not old and not new:
+                start = None
         elif line == r"\ No newline at end of file":
             continue
         elif start is None or not line or line[0] not in " +-":
-            return []
+            return ParsedPatch(False, [], 0, 0)
         else:
             if line[0] == "+":
-                additions.add(cursor)
+                added.add(cursor)
+                additions += 1
+            elif line[0] == "-":
+                deletions += 1
             if line[0] != "+":
                 old -= 1
             if line[0] != "-":
                 new -= 1
                 cursor += 1
             if old < 0 or new < 0:
-                return []
+                return ParsedPatch(False, [], 0, 0)
             if not old and not new:
-                if additions:
-                    hunks.append((start, cursor, additions))
+                if added:
+                    hunks.append((start, cursor, added))
                 start = None
-    return [] if old or new else hunks
+    if not saw_hunk or old or new:
+        return ParsedPatch(False, [], 0, 0)
+    return ParsedPatch(True, hunks, additions, deletions)
+
+
+def right_hunks(patch):
+    """Return complete right-side hunk intervals and the additions in each."""
+    parsed = parse_patch(patch)
+    return parsed.hunks if parsed.complete else []
 
 
 def prepare(revision, current, files, result):
