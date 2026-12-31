@@ -49,8 +49,8 @@ function evaluateAuthorizeGate(expr, { actor, reviewBotVar = '', isPr, body }) {
     .filter(Boolean);
   assert.equal(clauses.length, 4, `Unexpected authorize.if clauses: ${expr}`);
   for (const clause of clauses) {
-    if (clause === "github.actor != (vars.PR_REVIEW_BOT || 'review-monkey[bot]')") {
-      if (!(actor !== (reviewBotVar || 'review-monkey[bot]'))) return false;
+    if (clause === "github.actor != (vars.PR_REVIEW_BOT || 'struct-review[bot]')") {
+      if (!(actor !== (reviewBotVar || 'struct-review[bot]'))) return false;
     } else if (clause === "github.actor != 'dependabot[bot]'") {
       if (!(actor !== 'dependabot[bot]')) return false;
     } else if (clause === 'github.event.issue.pull_request') {
@@ -83,7 +83,11 @@ function verifyWorkflowStructure() {
   const authorizeJob = jobBlock('authorize');
   assert.match(authorizeJob, /\n    permissions:\n      pull-requests: read\n    outputs:\n/);
   assert.equal(authorizeJob.includes('secrets.'), false, 'authorize job must not reference secrets');
-  checks += 2;
+  assert.match(
+    authorizeJob,
+    /REVIEW_BOT: \$\{\{ vars\.PR_REVIEW_BOT \|\| 'struct-review\[bot\]' \}\}/,
+  );
+  checks += 3;
 
   // 3. Authorize job `if:` gate matches expected clauses and filters requests properly.
   const ifMatch = authorizeJob.match(/^    if: \|\n((?:      .*\n)+)/m);
@@ -97,9 +101,9 @@ function verifyWorkflowStructure() {
     [{ actor: 'alex', isPr: true, body: ' /review' }, false],
     [{ actor: 'alex', isPr: false, body: '/review' }, false],
     [{ actor: 'dependabot[bot]', isPr: true, body: '/review' }, false],
-    [{ actor: 'review-monkey[bot]', isPr: true, body: '/review' }, false],
-    [{ actor: 'struct-review[bot]', reviewBotVar: 'struct-review[bot]', isPr: true, body: '/review' }, false],
-    [{ actor: 'review-monkey[bot]', reviewBotVar: 'struct-review[bot]', isPr: true, body: '/review' }, true],
+    [{ actor: 'struct-review[bot]', isPr: true, body: '/review' }, false],
+    [{ actor: 'custom-review[bot]', reviewBotVar: 'custom-review[bot]', isPr: true, body: '/review' }, false],
+    [{ actor: 'struct-review[bot]', reviewBotVar: 'custom-review[bot]', isPr: true, body: '/review' }, true],
   ];
   for (const [input, expected] of gateCases) {
     assert.equal(evaluateAuthorizeGate(authorizeIf, input), expected);
@@ -117,7 +121,7 @@ function verifyWorkflowStructure() {
 
   // 5. Every Action `uses:` is pinned to a 40-hex commit SHA.
   const usesLines = [...workflow.matchAll(/^\s*uses:\s*(.+)$/gm)].map((m) => m[1].trim());
-  assert.ok(usesLines.length >= 10, `Expected pinned Action uses, found ${usesLines.length}`);
+  assert.ok(usesLines.length >= 11, `Expected pinned Action uses, found ${usesLines.length}`);
   for (const ref of usesLines) {
     assert.match(
       ref,
@@ -127,10 +131,47 @@ function verifyWorkflowStructure() {
     checks += 1;
   }
 
-  // 6. All embedded github-script steps parse cleanly.
+  // 6. Token scoping and pre-inference revocation invariants:
+  //    - Before Codex: only `checks: write` (for Start check run) is minted as a
+  //      write token, and both pre-review tokens are strictly revoked (HTTP 204)
+  //      before inference starts.
+  //    - During Codex: no GitHub token is passed.
+  //    - After Codex: `pull-requests: write` is isolated to posting/failure steps
+  //      and `checks: write` is isolated to finishing the check run.
+  const [beforeCodex, codexAndAfter] = reviewJob.split('      - name: Run Codex');
+  assert.ok(codexAndAfter, 'Missing Run Codex step');
+  const [codexBlock, afterCodex] = codexAndAfter.split('      - name: Mint write GitHub App token (posting)');
+  assert.ok(afterCodex, 'Missing Mint write GitHub App token (posting) step');
+
+  assert.deepEqual(beforeCodex.match(/permission-.*: write/g), ['permission-checks: write']);
+  assert.match(
+    beforeCodex,
+    /id: review-gh-checks-start[\s\S]*?skip-token-revoke: true[\s\S]*?permission-checks: write[\s\S]*?- name: Start check run[\s\S]*?github-token: \$\{\{ steps\.review-gh-checks-start\.outputs\.token \}\}/,
+  );
+  assert.match(
+    beforeCodex,
+    /Revoke pre-review App tokens before inference[\s\S]*?steps\.review-gh-read\.outputs\.token \|\| steps\.review-gh-checks-start\.outputs\.token[\s\S]*?READ_TOKEN: \$\{\{ steps\.review-gh-read\.outputs\.token \}\}[\s\S]*?CHECKS_START_TOKEN: \$\{\{ steps\.review-gh-checks-start\.outputs\.token \}\}[\s\S]*?"\$status" != 204[\s\S]*?test "\$failed" = 0/,
+  );
+  assert.doesNotMatch(codexBlock, /permission-.*: write/);
+  assert.match(codexBlock, /GH_TOKEN: ''\n\s+GITHUB_TOKEN: ''/);
+  assert.match(codexBlock, /`struct-review\[bot\]`/);
+  assert.match(codexBlock, /App-owned check named `PR Review`/);
+  assert.doesNotMatch(workflow, /review-monkey\[bot\]/);
+  assert.match(afterCodex, /steps\.run_codex\.outcome == 'success' \|\| steps\.run_codex\.outcome == 'failure'/);
+  assert.deepEqual(
+    afterCodex.match(/permission-.*: write/g),
+    ['permission-pull-requests: write', 'permission-checks: write'],
+  );
+  assert.match(
+    afterCodex,
+    /id: review-gh-checks-finish\n\s+if: always\(\) && steps\.check\.outputs\.check_run_id[\s\S]*?permission-checks: write[\s\S]*?- name: Finish check run\n\s+if: always\(\) && steps\.check\.outputs\.check_run_id && steps\.review-gh-checks-finish\.outputs\.token[\s\S]*?github-token: \$\{\{ steps\.review-gh-checks-finish\.outputs\.token \}\}/,
+  );
+  assert.doesNotMatch(workflow, /permission-(?:contents|issues): write/);
+  checks += 14;
+
+  // 7. All embedded github-script steps parse cleanly.
   for (const name of [
     'Authorize the /review request',
-    'Add initial reaction',
     'Start check run',
     'Post Codex feedback',
     'Handle failure',
@@ -150,12 +191,10 @@ async function request(
     body = '/review now',
     permission = 'write',
     pr = true,
-    head = 2,
     status,
-    pullStatus,
   },
   expected,
-  { expectPermissionLookup, expectPullLookup } = {},
+  { expectPermissionLookup } = {},
 ) {
   const context = {
     repo,
@@ -167,7 +206,7 @@ async function request(
   };
   const out = {};
   const logs = { info: [], notice: [] };
-  const apiCalls = { pull: 0, permission: 0 };
+  const apiCalls = { permission: 0 };
   const core = {
     notice: (m) => logs.notice.push(m),
     info: (m) => logs.info.push(m),
@@ -176,12 +215,7 @@ async function request(
   const github = {
     rest: {
       pulls: {
-        get: async (args) => {
-          apiCalls.pull += 1;
-          assert.deepEqual(args, { ...repo, pull_number: 3 });
-          if (pullStatus) throw Object.assign(new Error('pulls.get failed'), { status: pullStatus });
-          return { data: { head: { repo: head ? { id: head } : null } } };
-        },
+        get: async () => { throw new Error('Authorization must not read the PR'); },
       },
       repos: {
         getCollaboratorPermissionLevel: async (args) => {
@@ -208,65 +242,10 @@ async function request(
   if (expectPermissionLookup !== undefined) {
     assert.equal(apiCalls.permission, expectPermissionLookup ? 1 : 0);
   }
-  if (expectPullLookup !== undefined) {
-    assert.equal(apiCalls.pull, expectPullLookup ? 1 : 0);
-  }
 }
 
-async function testLifecycleSteps() {
+async function testCheckRunSteps() {
   let count = 0;
-
-  // Add initial reaction — happy path.
-  {
-    const out = {};
-    const calls = [];
-    const core = {
-      info() {},
-      warning() {
-        calls.push('warning');
-      },
-      setOutput: (k, v) => (out[k] = v),
-    };
-    const github = {
-      rest: {
-        reactions: {
-          createForIssue: async (r) => {
-            assert.deepEqual(r, { ...repo, issue_number: 3, content: 'eyes' });
-            calls.push('eyes');
-            return { data: { id: 42 } };
-          },
-        },
-      },
-    };
-    await step('Add initial reaction')({ repo }, core, github, { env: { PR_NUMBER: '3' } });
-    assert.equal(out.reaction_id, 42);
-    assert.deepEqual(calls, ['eyes']);
-    count += 1;
-  }
-
-  // Add initial reaction — API failure warns without failing the job.
-  {
-    const out = {};
-    const warnings = [];
-    const core = {
-      info() {},
-      warning: (m) => warnings.push(m),
-      setOutput: (k, v) => (out[k] = v),
-    };
-    const github = {
-      rest: {
-        reactions: {
-          createForIssue: async () => {
-            throw new Error('rate limited');
-          },
-        },
-      },
-    };
-    await step('Add initial reaction')({ repo }, core, github, { env: { PR_NUMBER: '3' } });
-    assert.equal(out.reaction_id, undefined);
-    assert.equal(warnings.length, 1);
-    count += 1;
-  }
 
   // Start check run — creates in_progress PR Review check on HEAD_SHA.
   {
@@ -295,6 +274,34 @@ async function testLifecycleSteps() {
     count += 1;
   }
 
+  // Finish check run — maps success, failure, and cancelled job statuses.
+  for (const [jobStatus, expectedConclusion, summaryPattern] of [
+    ['success', 'success', /completed and feedback posted/],
+    ['failure', 'failure', /failed/],
+    ['cancelled', 'cancelled', /cancelled/],
+  ]) {
+    let updated;
+    const core = { info() {} };
+    const github = {
+      rest: {
+        checks: {
+          update: async (r) => {
+            updated = r;
+          },
+        },
+      },
+    };
+    await step('Finish check run')({ repo, runId: 11 }, core, github, {
+      env: { CHECK_RUN_ID: '99', JOB_STATUS: jobStatus },
+    });
+    assert.equal(updated.check_run_id, 99);
+    assert.equal(updated.status, 'completed');
+    assert.equal(updated.conclusion, expectedConclusion);
+    assert.equal(updated.output.title, `PR review ${expectedConclusion}`);
+    assert.match(updated.output.summary, summaryPattern);
+    count += 1;
+  }
+
   return count;
 }
 
@@ -309,9 +316,7 @@ async function post(
     files,
     output = { summary: 'Reviewed', findings: [] },
     rawOutput,
-    codexFinalMessage = 'Raw fallback message',
-    reactionId = '',
-    createLabelStatus,
+    labelStatus,
     approveError,
     expectFailureStatus,
     assertResult,
@@ -327,10 +332,8 @@ async function post(
     env: {
       PR_NUMBER: '3',
       HEAD_SHA: sha,
-      REACTION_ID: reactionId,
       MAX_AI_APPROVE_LINES: '1000',
       AI_APPROVED_LABEL: 'ai-approved',
-      CODEX_FINAL_MESSAGE: codexFinalMessage,
       CHECK_RUN_ID: '4',
       JOB_STATUS: 'success',
     },
@@ -354,16 +357,6 @@ async function post(
   const github = {
     paginate: async () => prFiles,
     rest: {
-      reactions: {
-        deleteForIssue: async (r) => {
-          assert.equal(r.reaction_id, Number(reactionId));
-          calls.push('delete-eyes');
-        },
-        createForIssue: async (r) => {
-          calls.push(`react:${r.content}`);
-          return { data: { id: 2 } };
-        },
-      },
       repos: {
         getCollaboratorPermissionLevel: async ({ username }) => {
           assert.equal(username, prAuthor.login);
@@ -394,16 +387,14 @@ async function post(
           recorded.comments.push(r);
           calls.push(r.body.includes('review failed') ? 'failure notice' : 'comment');
         },
-        createLabel: async () => {
-          if (createLabelStatus) {
-            throw Object.assign(new Error('label error'), { status: createLabelStatus });
-          }
-          calls.push('label');
+        addLabels: async (r) => {
+          if (labelStatus) throw Object.assign(new Error('label error'), { status: labelStatus });
+          calls.push(...r.labels);
         },
-        addLabels: async (r) => calls.push(...r.labels),
       },
       checks: {
         update: async (r) => {
+          assert.equal(r.check_run_id, 4);
           assert.equal(r.status, 'completed');
           recorded.checks.push(r);
           calls.push(r.conclusion);
@@ -416,7 +407,11 @@ async function post(
     await run('Post Codex feedback');
     assert.equal(expectFailureStatus, undefined, 'Expected Post Codex feedback to fail');
   } catch (e) {
-    assert.equal(e.status, expectFailureStatus ?? 500);
+    if (rawOutput !== undefined) assert.match(e.message, /No structured review/);
+    else {
+      assert.notEqual(expectFailureStatus, undefined);
+      assert.equal(e.status, expectFailureStatus);
+    }
     proc.env.JOB_STATUS = 'failure';
     await run('Handle failure');
   }
@@ -436,50 +431,43 @@ async function post(
     requestCount += 1;
   };
   for (const permission of ['write', 'maintain', 'admin']) {
-    await runRequest({ permission }, true, { expectPermissionLookup: true, expectPullLookup: false });
+    await runRequest({ permission }, true, { expectPermissionLookup: true });
   }
   for (const permission of ['read', 'none', 'triage']) {
-    await runRequest({ permission }, false, { expectPermissionLookup: true, expectPullLookup: false });
+    await runRequest({ permission }, false, { expectPermissionLookup: true });
   }
   for (const body of ['/review', '/review now', '/review\ncheck this', '/review\tcheck']) {
-    await runRequest({ body, head: 1 }, true, { expectPermissionLookup: true, expectPullLookup: false });
+    await runRequest({ body }, true, { expectPermissionLookup: true });
   }
   for (const body of ['please /review', ' /review', '/reviewer', '']) {
-    await runRequest({ body }, false, { expectPermissionLookup: false, expectPullLookup: false });
+    await runRequest({ body }, false, { expectPermissionLookup: false });
   }
-  await runRequest({ pr: false }, false, { expectPermissionLookup: false, expectPullLookup: false });
-  await runRequest({ type: 'Organization' }, false, { expectPermissionLookup: false, expectPullLookup: false });
-  await runRequest({ status: 404 }, false, { expectPermissionLookup: true, expectPullLookup: false });
+  await runRequest({ pr: false }, false, { expectPermissionLookup: false });
+  await runRequest({ type: 'Organization' }, false, { expectPermissionLookup: false });
+  await runRequest({ status: 404 }, false, { expectPermissionLookup: true });
   for (const status of [403, 500]) {
     await assert.rejects(request({ status }, false), (e) => e.status === status);
     requestCount += 1;
   }
-  await runRequest({ type: 'Bot' }, false, { expectPermissionLookup: false, expectPullLookup: true });
-  await runRequest({ type: 'Bot', head: null }, false, { expectPermissionLookup: false, expectPullLookup: true });
-  await runRequest({ type: 'Bot', head: 1 }, true, { expectPermissionLookup: false, expectPullLookup: true });
-  await runRequest({ type: 'Bot', head: 1, login: 'dependabot[bot]' }, false, {
+  await runRequest({ type: 'Bot' }, false, { expectPermissionLookup: false });
+  await runRequest({ type: 'Bot', login: 'dependabot[bot]' }, false, {
     expectPermissionLookup: false,
-    expectPullLookup: false,
   });
-  await runRequest({ type: 'Bot', head: 1, login: 'example[bot]' }, false, {
+  await runRequest({ type: 'Bot', login: 'example[bot]' }, false, {
     expectPermissionLookup: false,
-    expectPullLookup: false,
   });
-  await assert.rejects(request({ type: 'Bot', pullStatus: 500 }, false), (e) => e.status === 500);
-  requestCount += 1;
   console.log(`${requestCount} request cases passed`);
 
-  // Reaction & check-run lifecycle steps
-  const lifecycleCount = await testLifecycleSteps();
-  console.log(`${lifecycleCount} lifecycle step cases passed`);
+  // Check-run lifecycle steps
+  const checkRunCount = await testCheckRunSteps();
+  console.log(`${checkRunCount} check-run cases passed`);
 
-  // Posting, approval, failure and check-completion cases
   let postCount = 0;
   const runPost = async (opts, expected) => {
     await post(opts, expected);
     postCount += 1;
   };
-  const approval = ['APPROVE', 'label', 'ai-approved', 'success'];
+  const approval = ['APPROVE', 'ai-approved', 'success'];
 
   // Formerly trusted associations without current write permission never approve.
   for (const association of ['OWNER', 'MEMBER', 'COLLABORATOR']) {
@@ -490,7 +478,7 @@ async function post(
           association,
           assertResult: ({ comments }) => {
             assert.equal(comments.length, 1);
-            assert.match(comments[0].body, /author without current write access/i);
+            assert.match(comments[0].body, /GitHub User account and current write access/i);
           },
         },
         ['permission', 'comment', 'success'],
@@ -517,7 +505,7 @@ async function post(
     ['comment', 'success'],
   );
   await runPost({ fork: true, bot: true }, ['comment', 'success']);
-  await runPost({ bot: true }, approval);
+  await runPost({ bot: true }, ['comment', 'success']);
 
   // Findings severity gating & inline/deferred comment handling.
   await runPost(
@@ -647,12 +635,10 @@ async function post(
     ['permission', 'comment', 'success'],
   );
 
-  // Existing label (422) is ignored; non-422 label error fails the run.
-  await runPost({ access: 'write', createLabelStatus: 422 }, ['permission', 'APPROVE', 'ai-approved', 'success']);
-  await runPost(
-    { access: 'write', createLabelStatus: 500, reactionId: '7', expectFailureStatus: 500 },
-    ['permission', 'APPROVE', 'delete-eyes', 'failure notice', 'failure'],
-  );
+  // A label failure must not duplicate or retract a submitted review.
+  for (const labelStatus of [403, 422, 500]) {
+    await runPost({ access: 'write', labelStatus }, ['permission', 'APPROVE', 'success']);
+  }
 
   // Approval policy errors (422 self-approval, 403 Actions not permitted) fall back to comment.
   await runPost(
@@ -670,34 +656,31 @@ async function post(
     ['permission', 'comment', 'success'],
   );
 
-  // Missing or invalid codex-output.json falls back to raw output comment and updates reaction.
-  await runPost(
-    {
-      rawOutput: new Error('ENOENT'),
-      reactionId: '7',
+  // Missing or invalid output never posts a model transcript.
+  const malformed = [null, {}, { path: 'README.md', body: '  ' }, { body: 'warning' }];
+  for (const rawOutput of [
+    new Error('ENOENT'), 'unstructured response', '{"summary":"Missing findings"}',
+    ...malformed.map(item => JSON.stringify({ summary: 'Review', findings: [item] })),
+  ]) {
+    await runPost({
+      rawOutput,
       assertResult: ({ comments }) => {
-        assert.equal(comments[0].body, 'Raw fallback message');
+        assert.match(comments[0].body, /review failed/);
+        assert.doesNotMatch(comments[0].body, /unstructured response/);
       },
-    },
-    ['comment', 'delete-eyes', 'react:+1', 'success'],
-  );
+    }, ['failure notice', 'failure']);
+  }
 
-  // Reaction updates on success and cleanup on permission API failure (500 and 403).
-  await runPost(
-    { access: 'write', reactionId: '7' },
-    ['permission', 'APPROVE', 'label', 'ai-approved', 'delete-eyes', 'react:+1', 'success'],
-  );
   for (const status of [403, 500]) {
     await runPost(
       {
         access: status,
-        reactionId: '7',
         expectFailureStatus: status,
         assertResult: ({ comments }) => {
           assert.match(comments[0].body, /actions\/runs\/11/);
         },
       },
-      ['permission', 'delete-eyes', 'failure notice', 'failure'],
+      ['permission', 'failure notice', 'failure'],
     );
   }
 
