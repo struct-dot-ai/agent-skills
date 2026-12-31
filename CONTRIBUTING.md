@@ -43,10 +43,12 @@ public issue, discussion or pull request.
 
 Open a draft while work is in progress. When ready, mark the PR ready for review and
 request a maintainer. Describe what changed, why, how to verify or reproduce it, what
-you expected, what you saw and any limits. Link the exact CI step if it already
-demonstrates the case. For changes without runtime impact (such as documentation or
-formatting), a brief explanation and the checks you ran are enough. No decision form,
-special wording or verification table is required.
+you expected, what you saw and any limits. For behavior changes, add a `## Live verification`
+section with the method, environment, steps and results beyond unit tests and CI, as
+described in [the PR review policy](.github/PR_REVIEW_POLICY.md#live-verification)
+(CI runs can remain supplemental evidence). For changes to documentation, tests,
+comments or formatting only, write `Live verification: not needed — <reason>` and list
+the checks you ran.
 
 Reply in the relevant thread with the fix, evidence or reason you disagree. For a change
 in product intent or significant architecture, a person with Maintain or Admin access
