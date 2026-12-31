@@ -104,7 +104,7 @@ jobs:
       # trusted check and posting steps outside inference.
       - name: Mint read-only GitHub App token
         id: review-gh-read
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.PR_REVIEW_GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.PR_REVIEW_GH_APP_PRIVATE_KEY }}
@@ -176,7 +176,7 @@ jobs:
       # alongside the read token before Codex starts.
       - name: Mint checks write GitHub App token (start)
         id: review-gh-checks-start
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.PR_REVIEW_GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.PR_REVIEW_GH_APP_PRIVATE_KEY }}
@@ -691,7 +691,7 @@ jobs:
       - name: Mint write GitHub App token (posting)
         id: review-gh-write
         if: "!cancelled() && (steps.run_codex.outcome == 'success' || steps.run_codex.outcome == 'failure')"
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.PR_REVIEW_GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.PR_REVIEW_GH_APP_PRIVATE_KEY }}
@@ -1093,7 +1093,7 @@ jobs:
       - name: Mint checks write GitHub App token (finish)
         id: review-gh-checks-finish
         if: always() && steps.check.outputs.check_run_id
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.PR_REVIEW_GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.PR_REVIEW_GH_APP_PRIVATE_KEY }}
