@@ -2,7 +2,11 @@
 #
 # The main ruleset requires one approval from a code owner, so every PR here
 # needs a review from someone listed below, and an author cannot approve their
-# own PR. Every path is covered, including workflow and release changes.
+# own PR. Every path is covered, including workflow, reviewer and release
+# changes. Struct Review (.github/workflows/struct-review.yml) may approve
+# eligible same-repository PRs when STRUCT_REVIEW_MODE is `approve`, but GitHub
+# never counts an App's approval as a code-owner review, and everything here
+# ships to customers, so every path stays owned.
 # See .github/PR_REVIEW_POLICY.md for the separate automated review.
 #
 # GitHub reads this file from the PR's base branch; the last matching line wins.

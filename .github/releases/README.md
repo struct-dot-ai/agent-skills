@@ -66,45 +66,48 @@ On macOS, use `shasum -a 256 --check` in place of `sha256sum --check`.
 
 ## Required pre-release workflow rehearsal
 
-Local mocked tests (`node .github/tests/review.cjs`) verify the workflow's
-embedded JavaScript branches and static YAML invariants, but they cannot prove
-GitHub's runtime event filtering, job-level `if` evaluation, live permission
-lookups with the `authorize` job's `GITHUB_TOKEN` (`pull-requests: read`), or
-end-to-end execution of the pinned Actions and review App tokens.
+Local mocked tests (`python3 -B -m unittest discover -s .github/reviewer` and
+`node .github/tests/review.cjs`) verify the workflow's static YAML invariants,
+job boundaries, policy logic, and subprocess handoffs, but they cannot prove
+GitHub's runtime event filtering, job-level `if` evaluation, `struct-review`
+environment branch restrictions, live `GITHUB_TOKEN` collaborator permission and
+GraphQL lookups, or end-to-end execution of the pinned Actions and review App
+token.
 
 Before relying on workflow changes in production and before publishing the
-release, rehearse the head `.github/workflows/pr-review.yml` on the default
-branch of an isolated public repository with equivalent job permissions and a
-dedicated test GitHub App (keeping `authorize` free of review secrets):
+release, rehearse the head `.github/workflows/struct-review.yml` and
+`.github/reviewer/` on the default branch of an isolated public repository with
+equivalent job permissions, a `struct-review` environment restricted to `main`,
+and a dedicated test GitHub App (keeping `begin`, `progress`, and `finish` free of
+review secrets):
 
 1. Open both a same-repository pull request and a fork pull request.
-2. Submit `/review` and `/review <note>` on the PR Conversation tab as a user
-   with current `write`, `maintain` or `admin` access, and as a user with
-   `read`, `triage` or no repository access.
-3. Exercise a bot `/review` on a same-repository PR (must be refused), a bot
-   `/review` on a fork PR (must be refused), and requests from excluded bots
-   (`dependabot[bot]` and the configured `PR_REVIEW_BOT`).
+2. Submit `/review` and `/review <full-head-sha>` on the PR Conversation tab as a
+   user with current `maintain` or `admin` access, and as a user with `write`,
+   `read`, `triage`, or no repository access.
+3. Exercise a bot `/review` on a same-repository PR and on a fork PR (both must be
+   refused).
 4. Exercise unsupported commands and surfaces: `/reviewer`, a non-leading
-   `/review`, a non-PR issue comment, an inline review comment, and a review
-   body.
+   `/review`, an abbreviated SHA, a non-PR issue comment, an inline review
+   comment, and a review body.
 5. Confirm and record sanitized outcomes (no tokens or secrets):
-   - Only permitted conversation requests reach `pr-review`; rejected and
-     unsupported requests never mint App tokens.
-   - Live `getCollaboratorPermissionLevel` calls succeed with both the
-     `authorize` job token and the posting App token.
-   - Accepted runs execute the pinned Actions, open and complete the
-     `PR Review` check on the reviewed head SHA with `success`, and post
-     feedback on the PR.
-   - All pre-review App tokens (the read token and the `checks: write` start
-     token) are revoked with HTTP 204 before inference. Write tokens are split
-     by scope (`checks: write` for check runs, `pull-requests: write` for
-     posting) and minted only outside inference. Verify a failed revocation
-     stops the review, cancelled/failed runs still complete the check run, and
-     a malformed response never appears as a raw comment.
-   - Zero-blocking-finding runs post `APPROVE` only for
-     same-repository PRs whose author has current write/maintain/admin access
-     and has a GitHub User account. Forks, bots and authors without write access receive
-     comments only.
+   - Only permitted Maintain/Admin user conversation requests reach `feedback`;
+     rejected and unsupported requests never enter the `struct-review`
+     environment or mint App tokens.
+   - Live collaborator permission lookups and GraphQL thread reads succeed with
+     `github.token`.
+   - Accepted runs add 👀 via `begin`, open and complete the `PR Review` check on
+     the reviewed head SHA via `progress`/`finish`, run Codex read-only without a
+     GitHub token, mint a single `permission-pull-requests: write` App token only
+     after `run.py validate`, and deliver the review as `STRUCT_REVIEW_APP_SLUG[bot]`.
+   - Pushes before collection skip cleanly; pushes during analysis post
+     feedback-only on the reviewed commit; cancelled/failed runs still close the
+     check run and clear 👀; and malformed model output fails validation without
+     posting raw transcripts.
+   - With `STRUCT_REVIEW_MODE=approve`, zero-blocking-finding runs with all
+     decisions confirmed post `APPROVE` only for same-repository PRs whose author
+     has a GitHub User account with current `write`/`maintain`/`admin` access.
+     Forks, bots, and authors without write access receive comments only.
 
 ## Repository controls and rehearsal
 
@@ -118,14 +121,14 @@ out of evidence.
    of a workflow, so a job condition alone cannot enforce this policy.
    Use GitHub-hosted runners, read-only default tokens, no default PR approval,
    no secrets or write tokens for forks and full commit pins for allowed actions.
-2. Check that a fork PR does not start plugin validation before review. In the
-   standard workflow the PR job skips forks. Confirm a same-repository PR and
-   each queued merge run **Plugin validation**. Try an invalid MCP endpoint in
-   the rehearsal repository and verify the queue rejects the change. Require
-   the check from GitHub Actions in the main ruleset after it has run. Keep the
-   merge queue and require one independent human code-owner review, dismissal
-   of stale approvals, resolved conversations, linear history and protection
-   against force pushes and deletion. Review bypasses explicitly.
+2. Check that a fork PR does not start plugin validation or CI before review. In
+   both workflows the PR job skips forks. Confirm a same-repository PR and each
+   queued merge run **Plugin validation** and **CI Status**. Try an invalid MCP
+   endpoint in the rehearsal repository and verify the queue rejects the change.
+   Require both checks from GitHub Actions in the main ruleset after they have
+   run. Keep the merge queue and require one independent human code-owner review,
+   dismissal of stale approvals, resolved conversations, linear history and
+   protection against force pushes and deletion. Review bypasses explicitly.
 3. Limit workflow edits, installed Apps, repository administration and release
    access to the people and systems that need them. Require strong two-factor
    authentication, prefer passkeys or security keys, and review recovery
