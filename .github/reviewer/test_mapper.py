@@ -217,13 +217,58 @@ class MapperTest(unittest.TestCase):
                 check(self.base)
 
     def test_reject_renamed_test_despite_comment_and_call(self):
+        for body in (
+            "// fn rejects_large_body() {}\nfn rejects_large_body_later() {\n rejects_large_body();\n}",
+            "/*\nfn rejects_large_body() {}\n*/\nfn rejects_large_body_later() {}",
+            "fn active<'a>(/*\nfn rejects_large_body() {}\n*/ s: &'a str) {}",
+        ):
+            with self.subTest(body=body):
+                write(self.base, TEST, body)
+                with self.assertRaisesRegex(ValueError, "unknown symbol 'rejects_large_body'"):
+                    check(self.base)
+
+    def test_reject_renamed_symbols_in_block_comments_docstrings_and_templates(self):
+        py_target = "sdks/python/tests/test_docstrings.py"
+        for body in (
+            '"""\ndef test_stale(): pass\n"""\ndef test_current(): pass\n',
+            "'''\ndef test_stale(): pass\n'''\ndef test_current(): pass\n",
+        ):
+            with self.subTest(py_body=body):
+                write(self.base, py_target, body)
+                write(
+                    self.base,
+                    PRODUCT,
+                    page(SOURCE, evidence=f"See the test `test_stale`.\n\nVerified by: [py](../../{py_target})"),
+                )
+                with self.assertRaisesRegex(ValueError, "unknown symbol 'test_stale'"):
+                    check(self.base)
+        js_target = "sdks/node/test/comments.test.ts"
         write(
             self.base,
-            TEST,
-            "// fn rejects_large_body() {}\nfn rejects_large_body_later() {\n rejects_large_body();\n}",
+            js_target,
+            "/*\nit('stale title', () => {});\nexport function staleFn() {}\n*/\n"
+            "const example = `\nexport function templateFn() {}\n`;\n"
+            "const marker = '/*';\n"
+            "it(`live title`, () => {});\n"
+            "export function liveFn() {}\n",
         )
-        with self.assertRaisesRegex(ValueError, "unknown symbol 'rejects_large_body'"):
-            check(self.base)
+        for stale in ("stale title", "staleFn", "templateFn"):
+            with self.subTest(js_stale=stale):
+                write(
+                    self.base,
+                    PRODUCT,
+                    page(SOURCE, evidence=f"See the test `{stale}`.\n\nVerified by: [js](../../{js_target})"),
+                )
+                with self.assertRaisesRegex(ValueError, "unknown symbol"):
+                    check(self.base)
+        for live in ("live title", "liveFn"):
+            with self.subTest(js_live=live):
+                write(
+                    self.base,
+                    PRODUCT,
+                    page(SOURCE, evidence=f"See the test `{live}`.\n\nVerified by: [js](../../{js_target})"),
+                )
+                check(self.base)
 
     def test_named_tests_must_belong_to_the_same_rule(self):
         target = "sdks/python/tests/test_core.py"

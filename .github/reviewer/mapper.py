@@ -155,6 +155,97 @@ def _anchors(lines):
     return anchors
 
 
+def _strip_non_code(source):
+    """Remove comments and multiline string literals while preserving Rust attributes and single-line strings."""
+    out = []
+    i, n = 0, len(source)
+    while i < n:
+        ch = source[i]
+        if ch == "/" and i + 1 < n and source[i + 1] == "*":
+            i += 2
+            out.append(" ")
+            while i < n and not (source[i] == "*" and i + 1 < n and source[i + 1] == "/"):
+                if source[i] == "\n":
+                    out.append("\n")
+                i += 1
+            if i < n:
+                i += 2
+            continue
+        if ch == "/" and i + 1 < n and source[i + 1] == "/":
+            i += 2
+            while i < n and source[i] != "\n":
+                i += 1
+            continue
+        if ch == "#":
+            if source.startswith(("#[", "#!["), i):
+                out.append(ch)
+                i += 1
+                continue
+            i += 1
+            while i < n and source[i] != "\n":
+                i += 1
+            continue
+        if ch in "\"'" and source[i : i + 3] == ch * 3:
+            quote = ch * 3
+            i += 3
+            out.append(" ")
+            while i < n and not source.startswith(quote, i):
+                if source[i] == "\\" and i + 1 < n:
+                    if source[i + 1] == "\n":
+                        out.append("\n")
+                    i += 2
+                else:
+                    if source[i] == "\n":
+                        out.append("\n")
+                    i += 1
+            if i < n:
+                i += 3
+            continue
+        if ch in "\"'":
+            j = i + 1
+            closed = False
+            while j < n and source[j] != "\n":
+                if source[j] == "\\" and j + 1 < n and source[j + 1] != "\n":
+                    j += 2
+                    continue
+                if source[j] == ch:
+                    closed = True
+                    j += 1
+                    break
+                j += 1
+            if closed:
+                out.append(source[i:j])
+                i = j
+            else:
+                out.append(ch)
+                i += 1
+            continue
+        if ch == "`":
+            j = i + 1
+            multiline = False
+            while j < n:
+                if source[j] == "\\" and j + 1 < n:
+                    if source[j + 1] == "\n":
+                        multiline = True
+                    j += 2
+                    continue
+                if source[j] == "\n":
+                    multiline = True
+                if source[j] == "`":
+                    j += 1
+                    break
+                j += 1
+            if multiline:
+                out.append(" " + "\n" * source[i:j].count("\n"))
+            else:
+                out.append(source[i:j])
+            i = j
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _symbol(source, symbol):
     """Recognize common declarations without importing or running any target code."""
     name = re.escape(symbol)
@@ -168,7 +259,7 @@ def _symbol(source, symbol):
                |(?:test|it|describe)(?:\.(?:skipIf|runIf)\([^()]*\))?
                  (?:\.each\([^()]*\))?\(\s*(?P<quote>['"`]){name}(?P=quote))
         """,
-            source,
+            _strip_non_code(source),
         )
     )
 

@@ -12,8 +12,8 @@ every PR before it can merge.
 
 ## How to start a review
 
-Post a new top-level comment on the PR's Conversation tab containing `/review`, or
-`/review <full-40-char-head-sha>` to pin a specific commit. Opening a PR, marking
+Post a new top-level comment on the PR's Conversation tab containing only `/review`
+or `/review <full-40-char-head-sha>` to pin a commit. Opening a PR, marking
 it ready, or pushing a new commit does not start a review. Inline review comments
 and review bodies do not start one either.
 
