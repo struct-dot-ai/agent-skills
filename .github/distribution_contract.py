@@ -12,10 +12,22 @@ MANIFESTS = (
     '.codex-plugin/plugin.json',
     '.cursor-plugin/plugin.json',
 )
-SKILL_REL = 'skills/struct-observability/SKILL.md'
-EXPECTED_PLUGIN_FILES = frozenset({
+SKILLS = (
+    'struct-setup',
+    'struct-debug',
+    'struct-query',
+    'struct-observability',
+)
+SKILL_FILES = frozenset(f'skills/{name}/SKILL.md' for name in SKILLS)
+REFERENCE_FILES = frozenset({
+    'skills/struct-setup/references/workspace-and-auth.md',
+    'skills/struct-setup/references/sdks.md',
+    'skills/struct-debug/references/observations.md',
+    'skills/struct-debug/references/monitors-and-friction.md',
+    'skills/struct-query/references/query-language.md',
+})
+BASE_PLUGIN_FILES = frozenset({
     *MANIFESTS,
-    SKILL_REL,
     'LICENSE',
     'mcp.json',
     '.mcp.json',
@@ -23,6 +35,9 @@ EXPECTED_PLUGIN_FILES = frozenset({
     'assets/icon-dark.png',
     'assets/struct.svg',
 })
+EXPECTED_PLUGIN_FILES = BASE_PLUGIN_FILES | SKILL_FILES | REFERENCE_FILES
+LEGACY_0_5_0_SKILLS = ('struct-observability',)
+LEGACY_0_5_0_PLUGIN_FILES = BASE_PLUGIN_FILES | frozenset({'skills/struct-observability/SKILL.md'})
 CATALOG_PATHS = (
     '.agents/plugins/marketplace.json',
     '.claude-plugin/marketplace.json',
@@ -68,12 +83,19 @@ def parse_json(raw):
     return json.loads(raw.decode('utf-8'), object_pairs_hook=unique)
 
 
-def validate_distribution(read_bytes, plugin_files):
+def validate_distribution(read_bytes, plugin_files, *, allow_legacy_0_5_0=False):
+    actual_files = set(plugin_files)
+    if allow_legacy_0_5_0 and actual_files == LEGACY_0_5_0_PLUGIN_FILES:
+        expected_files = LEGACY_0_5_0_PLUGIN_FILES
+        expected_skills = LEGACY_0_5_0_SKILLS
+    else:
+        expected_files = EXPECTED_PLUGIN_FILES
+        expected_skills = SKILLS
     require(
-        set(plugin_files) == EXPECTED_PLUGIN_FILES,
+        actual_files == expected_files,
         'Review the plugin file list before changing the package',
     )
-    for rel in sorted(EXPECTED_PLUGIN_FILES):
+    for rel in sorted(expected_files):
         require(len(read_bytes(f'{PLUGIN_ROOT}/{rel}')) > 0, 'Empty plugin file')
 
     # New component paths require an explicit review of the supported layout.
@@ -112,6 +134,8 @@ def validate_distribution(read_bytes, plugin_files):
         isinstance(version, str) and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version) is not None,
         'Unexpected release version',
     )
+    if expected_files == LEGACY_0_5_0_PLUGIN_FILES:
+        require(version == '0.5.0', 'Review the plugin file list before changing the package')
 
     codex = manifests['.codex-plugin/plugin.json']
     require(codex['skills'] == './skills/' and codex['mcpServers'] == './.mcp.json', 'Check Codex paths')
@@ -134,19 +158,25 @@ def validate_distribution(read_bytes, plugin_files):
             'Unexpected MCP configuration',
         )
 
-    header, separator, body = read_bytes(f'{PLUGIN_ROOT}/{SKILL_REL}').decode('utf-8').partition('\n---\n')
-    match = re.fullmatch(r'---\nname: struct-observability\ndescription: (\S[^\n]*)', header)
-    require(separator and body.strip() and match, 'Check skill frontmatter')
-    desc = match.group(1)
-    scalar = desc.rstrip(' \t')
-    # Validate an unquoted YAML plain string scalar without external dependencies.
-    require(
-        desc[0] not in '[]{},#&*!|>\'"%@`:'
-        and not re.match(r'^[-?](?:\s|$)', desc)
-        and not re.search(r':(?:\s|$)|[ \t]#|[\x00-\x1f\x7f]', desc)
-        and not YAML_NON_STRING_RE.fullmatch(scalar),
-        'Check skill frontmatter',
-    )
+    for name in expected_skills:
+        header, separator, body = read_bytes(f'{PLUGIN_ROOT}/skills/{name}/SKILL.md').decode('utf-8').partition('\n---\n')
+        match = re.fullmatch(rf'---\nname: {re.escape(name)}\ndescription: (\S[^\n]*)', header)
+        require(separator and body.strip() and match, f'Check skill frontmatter: {name}')
+        desc = match.group(1)
+        scalar = desc.rstrip(' \t')
+        # Validate an unquoted YAML plain string scalar without external dependencies.
+        require(
+            desc[0] not in '[]{},#&*!|>\'"%@`:'
+            and not re.match(r'^[-?](?:\s|$)', desc)
+            and not re.search(r':(?:\s|$)|[ \t]#|[\x00-\x1f\x7f]', desc)
+            and not YAML_NON_STRING_RE.fullmatch(scalar),
+            f'Check skill frontmatter: {name}',
+        )
+        for ref in re.findall(r'references/[A-Za-z0-9._/-]+\.md', body):
+            require(
+                '..' not in ref.split('/') and f'skills/{name}/{ref}' in expected_files,
+                f'Missing skill reference: {name}/{ref}',
+            )
 
     notice = read_bytes('LICENSE')
     require(

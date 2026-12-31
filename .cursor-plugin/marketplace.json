@@ -4,13 +4,13 @@
     "name": "Struct"
   },
   "metadata": {
-    "description": "Set up Struct, investigate incidents and add live events, metrics and spans with Observations."
+    "description": "Dynamic observability with Struct. Set up SDKs, query logs, traces and metrics, and debug live issues with Observations."
   },
   "plugins": [
     {
       "name": "struct",
       "source": "./plugins/struct",
-      "description": "Set up Struct, investigate incidents and add live events, metrics and spans with Observations."
+      "description": "Dynamic observability with Struct. Set up SDKs, query logs, traces and metrics, and debug live issues with Observations."
     }
   ]
 }

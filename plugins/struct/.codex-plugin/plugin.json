@@ -1,7 +1,7 @@
 {
   "name": "struct",
-  "version": "0.5.0",
-  "description": "Set up Struct, investigate incidents and add live events, metrics and spans with Observations.",
+  "version": "0.6.0",
+  "description": "Dynamic observability with Struct. Set up SDKs, query logs, traces and metrics, and debug live issues with Observations.",
   "author": {
     "name": "VillageAI Inc.",
     "url": "https://struct.ai"
@@ -10,6 +10,7 @@
   "repository": "https://github.com/struct-dot-ai/agent-skills",
   "license": "MIT",
   "keywords": [
+    "dynamic-observability",
     "observability",
     "monitoring",
     "telemetry",
@@ -21,8 +22,8 @@
   "interface": {
     "developerName": "VillageAI Inc.",
     "displayName": "Struct",
-    "shortDescription": "Add live telemetry with Struct",
-    "longDescription": "Struct is an observability platform. Use your coding agent to investigate incidents and add live telemetry with Observations. Set up a workspace, check SDK support and verify new signals on running Python and Node.js services.",
+    "shortDescription": "Dynamic observability with Struct",
+    "longDescription": "Struct is a dynamic observability platform. Use your coding agent to set up Struct SDKs, query logs, traces and metrics, investigate live issues, and add runtime telemetry with Observations without redeploying.",
     "category": "Developer Tools",
     "websiteURL": "https://github.com/struct-dot-ai/agent-skills",
     "supportURL": "https://docs.struct.ai/help/troubleshooting",
@@ -33,9 +34,9 @@
     "composerIcon": "./assets/icon.png",
     "composerIconDark": "./assets/icon-dark.png",
     "defaultPrompt": [
-      "Check whether we can measure checkout latency without deploying. Keep this read-only.",
-      "Help me set up Struct for a test service and verify that telemetry arrives.",
-      "Plan monitoring for this pull request before rollout. Show me the proposed signals."
+      "Help me set up Struct for this service and verify that telemetry arrives.",
+      "Query checkout latency and 5xx routes in staging over the last 30 minutes. Keep this read-only.",
+      "Investigate slow checkout requests and propose a live Observation for any missing evidence."
     ]
   }
 }
