@@ -150,13 +150,16 @@ def _anchors(lines):
             slug = re.sub(r"[^\w -]", "", title).replace(" ", "-")
             rule = RULE.fullmatch(line)
             anchors[slug] = rule[1] if rule else None
-            if rule:
-                anchors[rule[1].lower()] = rule[1]
     return anchors
 
 
-def _strip_non_code(source):
-    """Remove comments and multiline string literals while preserving Rust attributes and single-line strings."""
+RUST_RAW_STRING = re.compile(r"[bc]?r(#*)\"")
+RUST_CHAR = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^'\\\n])'")
+
+
+def _strip_non_code(source, path=""):
+    """Remove comments and multiline string literals while preserving Rust attributes and JS test titles."""
+    rust = path.endswith(".rs")
     out = []
     i, n = 0, len(source)
     while i < n:
@@ -164,20 +167,64 @@ def _strip_non_code(source):
         if ch == "/" and i + 1 < n and source[i + 1] == "*":
             i += 2
             out.append(" ")
-            while i < n and not (source[i] == "*" and i + 1 < n and source[i + 1] == "/"):
-                if source[i] == "\n":
-                    out.append("\n")
-                i += 1
-            if i < n:
-                i += 2
+            depth = 1
+            while i < n and depth > 0:
+                if rust and source[i : i + 2] == "/*":
+                    depth += 1
+                    i += 2
+                elif source[i : i + 2] == "*/":
+                    depth -= 1
+                    i += 2
+                else:
+                    if source[i] == "\n":
+                        out.append("\n")
+                    i += 1
             continue
         if ch == "/" and i + 1 < n and source[i + 1] == "/":
             i += 2
             while i < n and source[i] != "\n":
                 i += 1
             continue
+        if rust:
+            if ch in "rbc" and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] == "_")):
+                raw = RUST_RAW_STRING.match(source, i)
+                if raw:
+                    close = '"' + "#" * len(raw.group(1))
+                    i = raw.end()
+                    out.append(" ")
+                    while i < n and not source.startswith(close, i):
+                        if source[i] == "\n":
+                            out.append("\n")
+                        i += 1
+                    if i < n:
+                        i += len(close)
+                    continue
+            if ch == '"':
+                i += 1
+                out.append(" ")
+                while i < n and source[i] != '"':
+                    if source[i] == "\\" and i + 1 < n:
+                        if source[i + 1] == "\n":
+                            out.append("\n")
+                        i += 2
+                    else:
+                        if source[i] == "\n":
+                            out.append("\n")
+                        i += 1
+                if i < n:
+                    i += 1
+                continue
+            if ch == "'":
+                char_lit = RUST_CHAR.match(source, i)
+                if char_lit:
+                    out.append(char_lit.group(0))
+                    i = char_lit.end()
+                    continue
+            out.append(ch)
+            i += 1
+            continue
         if ch == "#":
-            if source.startswith(("#[", "#!["), i):
+            if not path and source.startswith(("#[", "#!["), i):
                 out.append(ch)
                 i += 1
                 continue
@@ -246,7 +293,7 @@ def _strip_non_code(source):
     return "".join(out)
 
 
-def _symbol(source, symbol):
+def _symbol(source, symbol, path=""):
     """Recognize common declarations without importing or running any target code."""
     name = re.escape(symbol)
     return bool(
@@ -259,7 +306,7 @@ def _symbol(source, symbol):
                |(?:test|it|describe)(?:\.(?:skipIf|runIf)\([^()]*\))?
                  (?:\.each\([^()]*\))?\(\s*(?P<quote>['"`]){name}(?P=quote))
         """,
-            _strip_non_code(source),
+            _strip_non_code(source, path),
         )
     )
 
@@ -303,9 +350,11 @@ def _link(page, label, target, evidence, files, read):
         headings = _anchors(read(name).splitlines())
         if anchor and anchor.lower() not in headings:
             raise ValueError(f"unknown heading or rule {target}")
-        if re.fullmatch(RULE_ID, label) and headings.get(anchor.lower() or label.lower()) != label:
-            raise ValueError(f"rule {label} does not match {target}")
-    elif anchor and not _symbol(read(name), anchor):
+        if re.fullmatch(RULE_ID, label):
+            matched = headings.get(anchor.lower()) == label if anchor else label in headings.values()
+            if not matched:
+                raise ValueError(f"rule {label} does not match {target}")
+    elif anchor and not _symbol(read(name), anchor, name):
         raise ValueError(f"unknown symbol {anchor!r} in {name}")
     if not markdown:
         return name
@@ -329,7 +378,7 @@ def _inline_links(line):
 
 def _check_names(names, sources, read):
     for where, name in names:
-        if not any(_symbol(read(source), name) for source in sources):
+        if not any(_symbol(read(source), name, source) for source in sources):
             raise ValueError(f"{where}: unknown symbol {name!r} in this rule's linked files")
 
 

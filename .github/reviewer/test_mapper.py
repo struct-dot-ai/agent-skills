@@ -221,11 +221,18 @@ class MapperTest(unittest.TestCase):
             "// fn rejects_large_body() {}\nfn rejects_large_body_later() {\n rejects_large_body();\n}",
             "/*\nfn rejects_large_body() {}\n*/\nfn rejects_large_body_later() {}",
             "fn active<'a>(/*\nfn rejects_large_body() {}\n*/ s: &'a str) {}",
+            'const EX: &str = r#"\nfn rejects_large_body() {}\n"#;\nfn rejects_large_body_later() {}',
+            'const EX: &[u8] = br##"\nfn rejects_large_body() {}\n"##;\nfn rejects_large_body_later() {}',
+            'const EX: &str = "\nfn rejects_large_body() {}\n";\nfn rejects_large_body_later() {}',
+            "/* outer /* inner */\nfn rejects_large_body() {}\n*/\nfn rejects_large_body_later() {}",
         ):
             with self.subTest(body=body):
                 write(self.base, TEST, body)
                 with self.assertRaisesRegex(ValueError, "unknown symbol 'rejects_large_body'"):
                     check(self.base)
+        # Rust char literal containing '"' must not hide a subsequent real declaration.
+        write(self.base, TEST, "const Q: char = '\"';\n#[test] fn rejects_large_body() {}")
+        check(self.base)
 
     def test_reject_renamed_symbols_in_block_comments_docstrings_and_templates(self):
         py_target = "sdks/python/tests/test_docstrings.py"
@@ -249,6 +256,7 @@ class MapperTest(unittest.TestCase):
             "/*\nit('stale title', () => {});\nexport function staleFn() {}\n*/\n"
             "const example = `\nexport function templateFn() {}\n`;\n"
             "const marker = '/*';\n"
+            "/* /* js comments do not nest */\n"
             "it(`live title`, () => {});\n"
             "export function liveFn() {}\n",
         )
@@ -344,11 +352,15 @@ class MapperTest(unittest.TestCase):
         write(self.base, ARCH, page(SOURCE, "QUEUE-2", GAP))
         link = "../architecture/queue.md"
         write(
-            self.base, PRODUCT, page() + f"\n[QUEUE-2]({link}#queue-2--request-limits) [here](#intake-1)"
+            self.base,
+            PRODUCT,
+            page() + f"\n[QUEUE-2]({link}#queue-2--request-limits) [QUEUE-2]({link}) [here](#intake-1--request-limits)",
         )
         check(self.base)
         for ref in (
-            f"[QUEUE-3]({link}#queue-2)",
+            "[here](#intake-1)",
+            f"[QUEUE-3]({link}#queue-2--request-limits)",
+            f"[QUEUE-2]({link}#queue-2)",
             f"[missing]({link}#queue-3)",
             "[here](#lost)",
             "[broken](missing.md)",
