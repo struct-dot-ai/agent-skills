@@ -172,10 +172,24 @@ def validate_distribution(read_bytes, plugin_files, *, allow_legacy_0_5_0=False)
             and not YAML_NON_STRING_RE.fullmatch(scalar),
             f'Check skill frontmatter: {name}',
         )
-        for ref in re.findall(r'references/[A-Za-z0-9._/-]+\.md', body):
+        for ref in re.findall(r'(?:https?://)?[A-Za-z0-9._/-]*references/[A-Za-z0-9._/-]+\.md', body):
+            if ref.startswith(('http://', 'https://')):
+                continue
             require(
-                '..' not in ref.split('/') and f'skills/{name}/{ref}' in expected_files,
+                ref.startswith('references/')
+                and '..' not in ref.split('/')
+                and f'skills/{name}/{ref}' in expected_files,
                 f'Missing skill reference: {name}/{ref}',
+            )
+        for target in re.findall(r'\[[^\]]+\]\(([^)\s]+)\)', body):
+            if target.startswith(('http://', 'https://', 'mailto:', '#')):
+                continue
+            clean = target.split('#', 1)[0]
+            require(
+                clean.startswith('references/')
+                and '..' not in clean.split('/')
+                and f'skills/{name}/{clean}' in expected_files,
+                f'Missing skill reference: {name}/{target}',
             )
 
     notice = read_bytes('LICENSE')

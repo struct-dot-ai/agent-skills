@@ -59,6 +59,8 @@ class DistributionTests(unittest.TestCase):
                 (plugin / 'skills/struct-observability/SKILL.md', 'name: struct-', 'name: other-', 'frontmatter'),
                 (plugin / 'skills/struct-setup/SKILL.md', 'references/sdks.md', 'references/missing.md', 'skill reference'),
                 (plugin / 'skills/struct-setup/SKILL.md', 'references/sdks.md', 'references/../SKILL.md', 'skill reference'),
+                (plugin / 'skills/struct-setup/SKILL.md', 'references/sdks.md', '../references/sdks.md', 'skill reference'),
+                (plugin / 'skills/struct-setup/SKILL.md', '(references/sdks.md)', '(../SKILL.md)', 'skill reference'),
                 (plugin / 'LICENSE', 'MIT License', 'Other', 'MIT notice'),
             ]:
                 with self.subTest(path=path):

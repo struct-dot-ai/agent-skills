@@ -29,6 +29,8 @@ Percentiles use `p` + number in `(0, 100)` with up to two decimals (`p50`, `p95`
 
 ## Worked examples
 
+These examples aggregate across environments; the metric example also spans services. For a scoped investigation, add filters for the confirmed service and `resource.deployment.environment.name`.
+
 Top 10 routes by 5xx count in the last hour:
 
 ```json
