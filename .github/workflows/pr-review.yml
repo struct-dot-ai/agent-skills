@@ -29,7 +29,7 @@ jobs:
     steps:
       - name: Authorize the /review request
         id: authorize
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           REVIEW_BOT: ${{ vars.PR_REVIEW_BOT || 'struct-review[bot]' }}
         with:
@@ -187,7 +187,7 @@ jobs:
 
       - name: Start check run
         id: check
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           HEAD_SHA: ${{ steps.meta.outputs.head_sha }}
         with:
@@ -701,7 +701,7 @@ jobs:
 
       - name: Post Codex feedback
         id: post
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           HEAD_SHA: ${{ steps.meta.outputs.head_sha }}
           # Above this many changed lines (docs/ folders excluded) the bot
@@ -1072,7 +1072,7 @@ jobs:
 
       - name: Handle failure
         if: failure() && steps.review-gh-write.outputs.token
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           github-token: ${{ steps.review-gh-write.outputs.token }}
           script: |
@@ -1103,7 +1103,7 @@ jobs:
 
       - name: Finish check run
         if: always() && steps.check.outputs.check_run_id && steps.review-gh-checks-finish.outputs.token
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           CHECK_RUN_ID: ${{ steps.check.outputs.check_run_id }}
           JOB_STATUS: ${{ job.status }}
