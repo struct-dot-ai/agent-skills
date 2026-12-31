@@ -239,6 +239,8 @@ class MapperTest(unittest.TestCase):
         for body in (
             '"""\ndef test_stale(): pass\n"""\ndef test_current(): pass\n',
             "'''\ndef test_stale(): pass\n'''\ndef test_current(): pass\n",
+            'example = "header\\\ndef test_stale(): pass\\\n"\ndef test_current(): pass\n',
+            "example = 'header\\\ndef test_stale(): pass\\\n'\ndef test_current(): pass\n",
         ):
             with self.subTest(py_body=body):
                 write(self.base, py_target, body)
@@ -249,18 +251,25 @@ class MapperTest(unittest.TestCase):
                 )
                 with self.assertRaisesRegex(ValueError, "unknown symbol 'test_stale'"):
                     check(self.base)
+                write(
+                    self.base,
+                    PRODUCT,
+                    page(SOURCE, evidence=f"See the test `test_current`.\n\nVerified by: [py](../../{py_target})"),
+                )
+                check(self.base)
         js_target = "sdks/node/test/comments.test.ts"
         write(
             self.base,
             js_target,
             "/*\nit('stale title', () => {});\nexport function staleFn() {}\n*/\n"
             "const example = `\nexport function templateFn() {}\n`;\n"
+            "const continued = \"prefix\\\nexport function continuedFn() {}\\\nit('continued title', () => {});\\\n\";\n"
             "const marker = '/*';\n"
             "/* /* js comments do not nest */\n"
             "it(`live title`, () => {});\n"
             "export function liveFn() {}\n",
         )
-        for stale in ("stale title", "staleFn", "templateFn"):
+        for stale in ("stale title", "staleFn", "templateFn", "continuedFn", "continued title"):
             with self.subTest(js_stale=stale):
                 write(
                     self.base,
@@ -350,15 +359,21 @@ class MapperTest(unittest.TestCase):
 
     def test_cross_links_and_rule_references(self):
         write(self.base, ARCH, page(SOURCE, "QUEUE-2", GAP))
+        guide = "docs/retry.md"
+        write(self.base, guide, "# Guide\n\n## Retry ##\n\nFirst.\n\n## Retry\n\nSecond.\n")
         link = "../architecture/queue.md"
         write(
             self.base,
             PRODUCT,
-            page() + f"\n[QUEUE-2]({link}#queue-2--request-limits) [QUEUE-2]({link}) [here](#intake-1--request-limits)",
+            page()
+            + f"\n[QUEUE-2]({link}#queue-2--request-limits) [QUEUE-2]({link}) [here](#intake-1--request-limits)"
+            + f" [first](../../{guide}#retry) [second](../../{guide}#retry-1)",
         )
         check(self.base)
         for ref in (
             "[here](#intake-1)",
+            f"[bad-atx](../../{guide}#retry-)",
+            f"[bad-dup](../../{guide}#retry-2)",
             f"[QUEUE-3]({link}#queue-2--request-limits)",
             f"[QUEUE-2]({link}#queue-2)",
             f"[missing]({link}#queue-3)",

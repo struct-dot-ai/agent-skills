@@ -144,11 +144,19 @@ def _prose(lines, start=0):
 
 def _anchors(lines):
     anchors = {}
+    counts = {}
     for _, line in _prose(lines):
-        if match := re.match(r"^#{1,6}\s+(.+)", line):
-            title = LINK.sub(r"\1", match[1]).lower()
-            slug = re.sub(r"[^\w -]", "", title).replace(" ", "-")
-            rule = RULE.fullmatch(line)
+        if match := re.match(r"^#{1,6}[ \t]+(.+)", line):
+            heading = re.sub(r"(?:^|[ \t]+)#+[ \t]*$", "", match[1].strip())
+            title = LINK.sub(r"\1", heading).lower()
+            base = re.sub(r"[^\w -]", "", title).replace(" ", "-")
+            seen = counts.get(base, 0)
+            slug = base if seen == 0 else f"{base}-{seen}"
+            while slug in anchors:
+                seen += 1
+                slug = f"{base}-{seen}"
+            counts[base] = seen + 1
+            rule = RULE.fullmatch(re.sub(r"[ \t]+#+[ \t]*$", "", line.rstrip()))
             anchors[slug] = rule[1] if rule else None
     return anchors
 
@@ -251,17 +259,31 @@ def _strip_non_code(source, path=""):
         if ch in "\"'":
             j = i + 1
             closed = False
-            while j < n and source[j] != "\n":
-                if source[j] == "\\" and j + 1 < n and source[j + 1] != "\n":
+            multiline = False
+            while j < n:
+                if source[j] == "\\" and j + 1 < n:
+                    if source[j + 1] == "\n":
+                        multiline = True
+                        j += 2
+                        continue
+                    if source[j + 1] == "\r" and j + 2 < n and source[j + 2] == "\n":
+                        multiline = True
+                        j += 3
+                        continue
                     j += 2
                     continue
+                if source[j] in "\r\n":
+                    break
                 if source[j] == ch:
                     closed = True
                     j += 1
                     break
                 j += 1
             if closed:
-                out.append(source[i:j])
+                if multiline:
+                    out.append(" " + "\n" * source[i:j].count("\n"))
+                else:
+                    out.append(source[i:j])
                 i = j
             else:
                 out.append(ch)
