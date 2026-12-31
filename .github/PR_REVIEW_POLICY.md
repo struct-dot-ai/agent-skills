@@ -73,12 +73,14 @@ shows credentials, tokens or real customer data. For changes to documentation,
 tests, comments or formatting only, write
 `Live verification: not needed — <reason>`.
 
-For workflow changes, run `python3 -I .github/tests/distribution.py` and
-`node .github/tests/review.cjs` locally and rehearse live GitHub event, token
-and App-posting behavior in an isolated public repository (see
-[`.github/releases/README.md`](./releases/README.md)). Live verification for a
-skill change is installing the skill in a coding agent, running the task it
-describes, and showing what the agent did.
+For workflow and release-tooling changes, run
+`python3 -I .github/tests/distribution.py`,
+`python3 -I .github/tests/releases.py -v` (on a reviewed checkout containing the
+pinned release source commit), and `node .github/tests/review.cjs` locally, and
+rehearse live GitHub event, token and App-posting behavior in an isolated public
+repository (see [`.github/releases/README.md`](./releases/README.md)). Live
+verification for a skill change is installing the skill in a coding agent,
+running the task it describes, and showing what the agent did.
 
 ## Plugin validation
 

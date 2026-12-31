@@ -5,13 +5,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import textwrap
 import unittest
-
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = (ROOT / '.github/workflows/distribution.yml').read_text()
-SCRIPT = textwrap.dedent(WORKFLOW.split("python3 -I - <<'PY'\n")[1].split('\n          PY\n')[0])
+CONTRACT = ROOT / '.github/distribution_contract.py'
 
 
 class DistributionTests(unittest.TestCase):
@@ -21,6 +19,7 @@ class DistributionTests(unittest.TestCase):
         self.assertIn('merge_group:\n    types: [checks_requested]', WORKFLOW)
         self.assertIn('permissions:\n  contents: read\n', WORKFLOW)
         self.assertIn('persist-credentials: false', WORKFLOW)
+        self.assertIn('run: python3 -I .github/distribution_contract.py\n', WORKFLOW)
         self.assertNotIn('pull_request_target', WORKFLOW)
         self.assertNotIn('secrets.', WORKFLOW)
         self.assertNotIn(': write', WORKFLOW)
@@ -38,8 +37,8 @@ class DistributionTests(unittest.TestCase):
 
             def run(expected=None):
                 subprocess.run(['git', 'add', '-A'], cwd=root, check=True)
-                result = subprocess.run([sys.executable, '-I', '-'], cwd=root,
-                                        input=SCRIPT, capture_output=True, text=True)
+                result = subprocess.run([sys.executable, '-I', str(CONTRACT)], cwd=root,
+                                        capture_output=True, text=True)
                 if expected is None:
                     self.assertEqual(result.returncode, 0, result.stderr)
                 else:

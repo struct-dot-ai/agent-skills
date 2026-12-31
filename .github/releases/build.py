@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -9,19 +10,7 @@ import subprocess
 import sys
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-EXPECTED_MCP_URL = 'https://api.struct.ai/mcp'
-EXPECTED_PLUGIN_FILES = {
-    '.claude-plugin/plugin.json',
-    '.codex-plugin/plugin.json',
-    '.cursor-plugin/plugin.json',
-    '.mcp.json',
-    'LICENSE',
-    'assets/icon-dark.png',
-    'assets/icon.png',
-    'assets/struct.svg',
-    'mcp.json',
-    'skills/struct-observability/SKILL.md',
-}
+CONTRACT_PATH = Path(__file__).resolve().parents[1] / 'distribution_contract.py'
 MARKETPLACE_ROOT_FILES = (
     'README.md',
     'LICENSE',
@@ -29,24 +18,27 @@ MARKETPLACE_ROOT_FILES = (
     '.claude-plugin/marketplace.json',
     '.cursor-plugin/marketplace.json',
 )
+OMITTED_README_LINKS = (
+    'python/v3/struct-python-check.py',
+)
 PORTABLE_RELEASE_NOTES = (
     'Install struct@struct-marketplace to set up, preview and verify live Observations, '
     'including during supported workspace trials. Includes Cloud plan guidance and an MIT license.'
 )
+MARKDOWN_LINK_RE = re.compile(r'\[[^\]]+\]\(([^)\s]+)\)')
 
 
-def require(ok, message):
-    if not ok:
-        raise SystemExit(message)
+def load_contract():
+    spec = importlib.util.spec_from_file_location('distribution_contract', CONTRACT_PATH)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f'Could not load {CONTRACT_PATH}')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
-def unique_pairs(pairs):
-    require(len(dict(pairs)) == len(pairs), 'Duplicate JSON key')
-    return dict(pairs)
-
-
-def parse_json(raw):
-    return json.loads(raw.decode('utf-8'), object_pairs_hook=unique_pairs)
+CONTRACT = load_contract()
+require = CONTRACT.require
 
 
 def encode_json(value):
@@ -86,6 +78,30 @@ def read_blob(repo, commit, path):
     return data
 
 
+def rewrite_archive_readme(raw_readme, commit, repo_url, archived_paths):
+    text = raw_readme.decode('utf-8')
+    base_url = repo_url.rstrip('/')
+    for rel in OMITTED_README_LINKS:
+        text = text.replace(f']({rel})', f']({base_url}/blob/{commit}/{rel})')
+
+    archived = set(archived_paths)
+    archived_dirs = set()
+    for path in archived:
+        parts = path.split('/')
+        for i in range(1, len(parts)):
+            archived_dirs.add('/'.join(parts[:i]))
+
+    for target in MARKDOWN_LINK_RE.findall(text):
+        if target.startswith(('http://', 'https://', 'mailto:', '#')):
+            continue
+        clean = target.split('#', 1)[0].rstrip('/')
+        require(
+            clean in archived or clean in archived_dirs,
+            f'Broken relative link in archive README.md: {target}',
+        )
+    return text.encode('utf-8')
+
+
 def write_deterministic_zip(dest, files):
     require(not dest.is_symlink(), f'Refusing to write through symlink: {dest}')
     with ZipFile(dest, 'w') as zf:
@@ -114,70 +130,46 @@ def build_archives(repo, ref, out_dir, check_path=None):
     commit = resolve_commit(repo, ref)
     modes = read_tree_modes(repo, commit)
 
+    plugin_prefix = f'{CONTRACT.PLUGIN_ROOT}/'
     plugin_files = {
-        path[len('plugins/struct/'):]
+        path[len(plugin_prefix):]
         for path in modes
-        if path.startswith('plugins/struct/')
+        if path.startswith(plugin_prefix)
     }
-    require(
-        plugin_files == EXPECTED_PLUGIN_FILES,
-        'Unexpected file set under plugins/struct/',
-    )
 
     required_paths = [
         *MARKETPLACE_ROOT_FILES,
-        *(f'plugins/struct/{rel}' for rel in sorted(EXPECTED_PLUGIN_FILES)),
+        *(f'{plugin_prefix}{rel}' for rel in sorted(CONTRACT.EXPECTED_PLUGIN_FILES)),
     ]
     for path in required_paths:
-        require(modes.get(path) in ('100644', '100755'), f'Expected regular file: {path}')
+        if path in modes:
+            require(modes[path] in ('100644', '100755'), f'Expected regular file: {path}')
+    for rel in plugin_files:
+        full = f'{plugin_prefix}{rel}'
+        require(modes[full] in ('100644', '100755'), f'Expected regular file: {full}')
 
-    blobs = {path: read_blob(repo, commit, path) for path in required_paths}
+    blob_cache = {}
 
-    versions = set()
-    for manifest_rel in (
-        '.claude-plugin/plugin.json',
-        '.codex-plugin/plugin.json',
-        '.cursor-plugin/plugin.json',
-    ):
-        data = parse_json(blobs[f'plugins/struct/{manifest_rel}'])
-        require(data.get('name') == 'struct' and data.get('license') == 'MIT', f'Check {manifest_rel}')
-        versions.add(data.get('version'))
-    require(len(versions) == 1, 'Mismatched plugin manifest versions')
-    (version,) = versions
-    require(
-        isinstance(version, str) and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version) is not None,
-        f'Unexpected plugin version: {version!r}',
+    def get_blob(path):
+        if path not in blob_cache:
+            require(modes.get(path) in ('100644', '100755'), f'Expected regular file: {path}')
+            blob_cache[path] = read_blob(repo, commit, path)
+        return blob_cache[path]
+
+    version, codex = CONTRACT.validate_distribution(get_blob, plugin_files)
+
+    # Read remaining marketplace root files (e.g. README.md) and validate links
+    # before touching out_dir so invalid inputs exit nonzero with zero ZIP output.
+    for path in required_paths:
+        get_blob(path)
+
+    archive_readme = rewrite_archive_readme(
+        blob_cache['README.md'],
+        commit,
+        codex['repository'],
+        required_paths,
     )
 
-    require(
-        parse_json(blobs['plugins/struct/mcp.json']) == {'mcpServers': {'struct': {'url': EXPECTED_MCP_URL}}},
-        'Unexpected plugins/struct/mcp.json',
-    )
-    require(
-        parse_json(blobs['plugins/struct/.mcp.json'])
-        == {'mcpServers': {'struct': {'type': 'http', 'url': EXPECTED_MCP_URL}}},
-        'Unexpected plugins/struct/.mcp.json',
-    )
-    require(
-        blobs['LICENSE'].startswith(b'MIT License') and blobs['plugins/struct/LICENSE'] == blobs['LICENSE'],
-        'MIT LICENSE mismatch',
-    )
-    for catalog_path in (
-        '.agents/plugins/marketplace.json',
-        '.claude-plugin/marketplace.json',
-        '.cursor-plugin/marketplace.json',
-    ):
-        catalog = parse_json(blobs[catalog_path])
-        require(catalog.get('name') == 'struct-marketplace', f'Unexpected catalog name in {catalog_path}')
-        plugins = catalog.get('plugins')
-        require(isinstance(plugins, list) and len(plugins) == 1, f'Unexpected catalog plugins in {catalog_path}')
-        expected_source = {'source': 'local', 'path': './plugins/struct'} if catalog_path.startswith('.agents/') else './plugins/struct'
-        require(
-            plugins[0].get('name') == 'struct' and plugins[0].get('source') == expected_source,
-            f'Unexpected plugin entry in {catalog_path}',
-        )
-
-    codex = parse_json(blobs['plugins/struct/.codex-plugin/plugin.json'])
     portable_plugin = {
         '$schema': 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
         'name': codex['name'],
@@ -203,21 +195,23 @@ def build_archives(repo, ref, out_dir, check_path=None):
         'mcpServers': {
             'struct': {
                 'type': 'streamable-http',
-                'url': EXPECTED_MCP_URL,
+                'url': CONTRACT.EXPECTED_MCP_URL,
             },
         },
     }
 
     single_files = {
-        'LICENSE': blobs['plugins/struct/LICENSE'],
-        'assets/icon.png': blobs['plugins/struct/assets/icon.png'],
-        'assets/icon-dark.png': blobs['plugins/struct/assets/icon-dark.png'],
-        'skills/struct-observability/SKILL.md': blobs['plugins/struct/skills/struct-observability/SKILL.md'],
+        'LICENSE': blob_cache[f'{plugin_prefix}LICENSE'],
+        'assets/icon.png': blob_cache[f'{plugin_prefix}assets/icon.png'],
+        'assets/icon-dark.png': blob_cache[f'{plugin_prefix}assets/icon-dark.png'],
+        'skills/struct-observability/SKILL.md': blob_cache[f'{plugin_prefix}{CONTRACT.SKILL_REL}'],
         'plugin.json': encode_json(portable_plugin),
         'mcp.json': encode_json(portable_mcp),
     }
-    marketplace_files = {path: blobs[path] for path in required_paths}
+    marketplace_files = {path: blob_cache[path] for path in required_paths}
+    marketplace_files['README.md'] = archive_readme
 
+    require(not out_dir.is_symlink(), f'Refusing to write into symlink directory: {out_dir}')
     out_dir.mkdir(parents=True, exist_ok=True)
     single_name = f'struct-{version}.zip'
     marketplace_name = f'struct-marketplace-{version}.zip'

@@ -17,7 +17,11 @@ Each downloadable GitHub release attaches two separately packaged ZIP archives:
 
 Both archives are built deterministically from Git blobs using Python's standard
 library only (sorted archive entries, fixed `1980-01-01 00:00:00` timestamps,
-Unix mode `0644`, and `DEFLATE` level 6).
+Unix mode `0644`, and `DEFLATE` level 6). The builder validates the selected
+commit against the shared distribution contract (`.github/distribution_contract.py`)
+before writing any archive, and rewrites omitted relative `README.md` links (such
+as `python/v3/struct-python-check.py`) to the pinned source commit on GitHub so
+extracted marketplace archives contain no broken relative links.
 
 For Struct 0.5.0 the reviewed source tree is commit
 `dbfa198b277def624f8e0589a87ec7cda83312bf` (which includes the `STRUCT_MODE` +
@@ -30,6 +34,15 @@ python3 -I .github/releases/build.py \
   --ref dbfa198b277def624f8e0589a87ec7cda83312bf \
   --out ./dist \
   --check .github/releases/struct-v0.5.0.sha256
+```
+
+To run the release builder test suite locally (requires a reviewed checkout
+whose Git history contains the pinned source commit
+`dbfa198b277def624f8e0589a87ec7cda83312bf`, as `Plugin validation` does not run
+this suite):
+
+```sh
+python3 -I .github/tests/releases.py -v
 ```
 
 ## Second-maintainer checksum review
