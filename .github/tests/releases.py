@@ -1,6 +1,7 @@
 """Verify reproducible release archive building on a reviewed checkout only."""
 
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -164,6 +165,35 @@ class ReleaseBuildTests(unittest.TestCase):
             bad_sym_dir = run_builder('--repo', str(root), '--out', str(sym_dir))
             self.assertNotEqual(bad_sym_dir.returncode, 0)
             self.assertIn('symlink', bad_sym_dir.stderr)
+
+            # Existing non-regular destinations (directory, FIFO, non-dir out_dir) fail before writing.
+            dir_out = base / 'dir_dest_out'
+            (dir_out / marketplace_name).mkdir(parents=True)
+            bad_dir_dest = run_builder('--repo', str(root), '--out', str(dir_out))
+            self.assertNotEqual(bad_dir_dest.returncode, 0)
+            self.assertIn('Expected regular output file', bad_dir_dest.stderr)
+            self.assertEqual([p.name for p in dir_out.iterdir()], [marketplace_name])
+
+            if hasattr(os, 'mkfifo'):
+                fifo_out = base / 'fifo_dest_out'
+                fifo_out.mkdir()
+                os.mkfifo(fifo_out / single_name)
+                bad_fifo = run_builder('--repo', str(root), '--out', str(fifo_out))
+                self.assertNotEqual(bad_fifo.returncode, 0)
+                self.assertIn('Expected regular output file', bad_fifo.stderr)
+                self.assertEqual([p.name for p in fifo_out.iterdir()], [single_name])
+
+            file_as_out = base / 'file_as_out'
+            file_as_out.write_bytes(b'not-a-dir')
+            bad_out_file = run_builder('--repo', str(root), '--out', str(file_as_out))
+            self.assertNotEqual(bad_out_file.returncode, 0)
+            self.assertIn('Expected output directory', bad_out_file.stderr)
+            self.assertEqual(file_as_out.read_bytes(), b'not-a-dir')
+
+            # Re-running into an existing directory with regular ZIP files overwrites cleanly.
+            r_overwrite = run_builder('--repo', str(root), '--out', str(out1))
+            self.assertEqual(r_overwrite.returncode, 0, r_overwrite.stderr)
+            self.assertEqual(r_overwrite.stdout, r1.stdout)
 
             # Checksum file tampering rejected into fresh directories with zero ZIPs written.
             for label, content, expected_err in [

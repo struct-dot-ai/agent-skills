@@ -229,9 +229,11 @@ def build_archives(repo, ref, out_dir, check_path=None):
 
     # Preflight the output directory and every destination before writing any bytes.
     require(not out_dir.is_symlink(), f'Refusing to write into symlink directory: {out_dir}')
+    require(not out_dir.exists() or out_dir.is_dir(), f'Expected output directory: {out_dir}')
     for name, _ in archives:
         dest = out_dir / name
         require(not dest.is_symlink(), f'Refusing to write through symlink: {dest}')
+        require(not dest.exists() or dest.is_file(), f'Expected regular output file: {dest}')
 
     out_dir.mkdir(parents=True, exist_ok=True)
     for name, payload in archives:
