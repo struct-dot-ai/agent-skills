@@ -177,7 +177,7 @@ function verifyStructReviewWorkflow() {
   checks += 4;
 
   // 5. `feedback` job: per-PR concurrency without cancel-in-progress, environment: struct-review,
-  //    read-only github.token, trusted main pin, workflow continuity check, Codex v1.11 read-only
+  //    read-only github.token, trusted main pin, workflow continuity check, Codex v1.16 read-only
   //    with no GitHub token, single App token minted AFTER validate with pull-requests: write only.
   assert.match(
     feedbackJob,
@@ -188,6 +188,7 @@ function verifyStructReviewWorkflow() {
     /^    concurrency:\n      group: struct-review-feedback-\$\{\{ github\.event\.issue\.number \}\}\n      cancel-in-progress: false\n/m,
   );
   assert.match(feedbackJob, /^    environment: struct-review\n/m);
+  assert.match(feedbackJob, /^    timeout-minutes: 40\n/m);
   assert.doesNotMatch(feedbackJob, /^    permissions:/m, 'feedback job must inherit top-level read-only permissions');
   assert.match(feedbackJob, /STRUCT_REVIEW_MODE: \$\{\{ vars\.STRUCT_REVIEW_MODE \}\}/);
   assert.match(feedbackJob, /APP_SLUG: \$\{\{ vars\.STRUCT_REVIEW_APP_SLUG \}\}/);
@@ -195,9 +196,9 @@ function verifyStructReviewWorkflow() {
   assert.match(feedbackJob, /ref: \$\{\{ steps\.base\.outputs\.sha \}\}/);
   assert.match(feedbackJob, /git merge-base --is-ancestor "\$GITHUB_SHA" HEAD/);
   assert.match(feedbackJob, /git diff --quiet "\$GITHUB_SHA" HEAD -- \.github\/workflows\/struct-review\.yml/);
-  checks += 10;
+  checks += 11;
 
-  // Codex action pin (v1.11) and isolation checks.
+  // Codex action pin (v1.16), explicit CLI pin, timeouts, and isolation checks.
   const codexIdx = feedbackJob.indexOf('openai/codex-action@');
   const validateIdx = feedbackJob.indexOf('python3 -B .github/reviewer/run.py validate');
   const appMintIdx = feedbackJob.indexOf('actions/create-github-app-token@');
@@ -206,8 +207,9 @@ function verifyStructReviewWorkflow() {
     'Steps must execute in order: Codex -> validate -> App token mint -> deliver');
   assert.match(
     feedbackJob,
-    /uses: openai\/codex-action@52fe01ec70a42f454c9d2ebd47598f9fd6893d56 # v1\.11\n/,
+    /timeout-minutes: 30\n\s+uses: openai\/codex-action@72a8252ca7bc8723ad872daa57b92783c378dc11 # v1\.16\n/,
   );
+  assert.match(feedbackJob, /codex-version: 0\.160\.1\n/);
   assert.match(feedbackJob, /openai-api-key: \$\{\{ secrets\.STRUCT_REVIEW_AZURE_KEY \}\}/);
   assert.match(
     feedbackJob,
@@ -216,7 +218,7 @@ function verifyStructReviewWorkflow() {
   assert.match(feedbackJob, /allow-bots: false/);
   assert.match(feedbackJob, /permission-profile: ':read-only'/);
   assert.match(feedbackJob, /safety-strategy: drop-sudo/);
-  checks += 7;
+  checks += 8;
 
   // App token minted exactly once with only permission-pull-requests: write scoped to agent-skills.
   const appTokenMints = [...feedbackJob.matchAll(/actions\/create-github-app-token@/g)];
