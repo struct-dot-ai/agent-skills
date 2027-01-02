@@ -1,688 +1,346 @@
 // Run with `node .github/tests/review.cjs` on a reviewed checkout only.
-// Exercises the embedded workflow scripts and static YAML invariants with
-// mocked GitHub API responses and no network calls.
+// Verifies the static YAML invariants, job boundaries, authorization gate,
+// secret/token isolation, SHA pinning across all workflows, and repo-specific
+// reviewer configuration with no network calls.
 //
-// What this cannot prove (requires the hosted rehearsal in
+// Companion Python unit and Git-object rehearsal tests live in `.github/reviewer/`
+// (`python3 -B -m unittest discover -s .github/reviewer`).
+//
+// What local tests cannot prove (requires the hosted rehearsal in
 // .github/releases/README.md): GitHub's runtime event filtering and job `if`
-// evaluation, live `GITHUB_TOKEN` permission lookups with `pull-requests: read`,
-// and end-to-end execution of the pinned Actions and review App tokens.
+// evaluation, `struct-review` environment branch restriction enforcement, live
+// `GITHUB_TOKEN` collaborator permission and GraphQL lookups, and end-to-end
+// execution of the pinned Actions and review App token.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const workflow = fs.readFileSync(path.join(__dirname, '../workflows/pr-review.yml'), 'utf8');
-const AsyncFunction = (async () => {}).constructor;
-const scripts = new Map();
+const ROOT = path.resolve(__dirname, '../..');
+const WORKFLOWS_DIR = path.join(ROOT, '.github/workflows');
+const REVIEWER_DIR = path.join(ROOT, '.github/reviewer');
 
-function jobBlock(jobName) {
+const workflowPath = path.join(WORKFLOWS_DIR, 'struct-review.yml');
+const legacyWorkflowPath = path.join(WORKFLOWS_DIR, 'pr-review.yml');
+const ciWorkflowPath = path.join(WORKFLOWS_DIR, 'ci.yml');
+
+assert.equal(fs.existsSync(legacyWorkflowPath), false, 'Legacy .github/workflows/pr-review.yml must be removed');
+assert.equal(fs.existsSync(workflowPath), true, 'Missing .github/workflows/struct-review.yml');
+assert.equal(fs.existsSync(ciWorkflowPath), true, 'Missing .github/workflows/ci.yml');
+
+const workflow = fs.readFileSync(workflowPath, 'utf8');
+const ciWorkflow = fs.readFileSync(ciWorkflowPath, 'utf8');
+
+function jobBlock(text, jobName) {
   const marker = `\n  ${jobName}:\n`;
-  const idx = workflow.indexOf(marker);
+  const idx = text.indexOf(marker);
   assert.ok(idx >= 0, `Missing job ${jobName}`);
-  const rest = workflow.slice(idx + marker.length);
+  const rest = text.slice(idx + marker.length);
   const nextJob = rest.search(/\n  [a-z0-9_-]+:\n/);
   return nextJob >= 0 ? rest.slice(0, nextJob) : rest;
 }
 
-function step(name) {
-  if (!scripts.has(name)) {
-    const block = workflow.split('      - name: ' + name + '\n')[1]?.split('\n      - name: ')[0];
-    const body = block?.split('          script: |\n')[1];
-    assert.ok(body, 'Missing script for ' + name);
-    const lines = body.split('\n');
-    let end = lines.findIndex((line) => line.trim() && !line.startsWith('            '));
-    if (end < 0) end = lines.length;
-    const source = lines
-      .slice(0, end)
-      .map((line) => line.slice(12))
-      .join('\n');
-    scripts.set(name, new AsyncFunction('context', 'core', 'github', 'process', 'require', source));
-  }
-  return scripts.get(name);
-}
-
-// Local evaluator for the extracted `authorize.if` expression so tests fail if
-// the YAML gate drifts. GitHub's own evaluator is still verified in rehearsal.
-function evaluateAuthorizeGate(expr, { actor, reviewBotVar = '', isPr, body }) {
+// Local evaluator for the extracted `begin.if` expression so tests fail if the
+// YAML gate drifts from the expected policy clauses.
+function evaluateBeginGate(
+  expr,
+  {
+    repository = 'struct-dot-ai/agent-skills',
+    mode = 'approve',
+    runAttempt = 1,
+    eventName = 'issue_comment',
+    isPr = true,
+    senderType = 'User',
+    body = '/review',
+    association = 'MEMBER',
+  },
+) {
   const clauses = expr
     .split('&&')
     .map((c) => c.trim())
     .filter(Boolean);
-  assert.equal(clauses.length, 4, `Unexpected authorize.if clauses: ${expr}`);
+  assert.equal(clauses.length, 8, `Unexpected begin.if clauses (${clauses.length}): ${expr}`);
+
   for (const clause of clauses) {
-    if (clause === "github.actor != (vars.PR_REVIEW_BOT || 'struct-review[bot]')") {
-      if (!(actor !== (reviewBotVar || 'struct-review[bot]'))) return false;
-    } else if (clause === "github.actor != 'dependabot[bot]'") {
-      if (!(actor !== 'dependabot[bot]')) return false;
+    if (clause === "github.repository == 'struct-dot-ai/agent-skills'") {
+      if (repository !== 'struct-dot-ai/agent-skills') return false;
+    } else if (clause === `contains(fromJSON('["feedback","approve"]'), vars.STRUCT_REVIEW_MODE)`) {
+      if (!['feedback', 'approve'].includes(mode)) return false;
+    } else if (clause === 'github.run_attempt == 1') {
+      if (runAttempt !== 1) return false;
+    } else if (clause === "github.event_name == 'issue_comment'") {
+      if (eventName !== 'issue_comment') return false;
     } else if (clause === 'github.event.issue.pull_request') {
       if (!isPr) return false;
-    } else if (clause === "startsWith(github.event.comment.body, '/review')") {
-      if (!String(body || '').startsWith('/review')) return false;
+    } else if (clause === "github.event.sender.type == 'User'") {
+      if (senderType !== 'User') return false;
+    } else if (
+      clause === "(github.event.comment.body == '/review' || startsWith(github.event.comment.body, '/review '))"
+    ) {
+      if (!(body === '/review' || String(body || '').startsWith('/review '))) return false;
+    } else if (
+      clause ===
+      `contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)`
+    ) {
+      if (!['OWNER', 'MEMBER', 'COLLABORATOR'].includes(association)) return false;
     } else {
-      assert.fail(`Unrecognized authorize.if clause: ${clause}`);
+      assert.fail(`Unrecognized begin.if clause: ${clause}`);
     }
   }
   return true;
 }
 
-const sha = 'a'.repeat(40);
-const user = { login: 'maintainer', type: 'User' };
-const repo = { owner: 'company', repo: 'plugin' };
-
-function verifyWorkflowStructure() {
+function verifyStructReviewWorkflow() {
   let checks = 0;
 
-  // 1. Trigger is strictly issue_comment: [created] and top-level permissions are empty.
-  assert.deepEqual(
-    workflow.split('on:\n')[1].split('permissions:')[0].trim(),
-    'issue_comment:\n    types: [created]',
-  );
-  assert.match(workflow, /\npermissions: \{\}\n/);
-  checks += 2;
-
-  // 2. Authorize job has minimal read-only permissions and zero secret references.
-  const authorizeJob = jobBlock('authorize');
-  assert.match(authorizeJob, /\n    permissions:\n      pull-requests: read\n    outputs:\n/);
-  assert.equal(authorizeJob.includes('secrets.'), false, 'authorize job must not reference secrets');
+  // 1. Trigger is strictly issue_comment: [created] and top-level permissions are read-only.
+  const header = workflow.split('\njobs:\n')[0];
+  assert.match(header, /\non:\n(?:\s*#.*\n)*  issue_comment:\n    types: \[created\]\n/);
+  assert.doesNotMatch(header, /pull_request_target|pull_request:|push:|workflow_dispatch/);
   assert.match(
-    authorizeJob,
-    /REVIEW_BOT: \$\{\{ vars\.PR_REVIEW_BOT \|\| 'struct-review\[bot\]' \}\}/,
+    header,
+    /\npermissions:\n  contents: read\n  issues: read\n  pull-requests: read\n  checks: read\n?/,
   );
-  checks += 3;
+  assert.doesNotMatch(header, /:\s*write\b/);
+  checks += 4;
 
-  // 3. Authorize job `if:` gate matches expected clauses and filters requests properly.
-  const ifMatch = authorizeJob.match(/^    if: \|\n((?:      .*\n)+)/m);
-  assert.ok(ifMatch, 'Missing authorize job if expression');
-  const authorizeIf = ifMatch[1].replace(/^      /gm, '').trim();
+  // 2. Exactly 4 jobs: begin, progress, feedback, finish.
+  const jobsSection = workflow.split('\njobs:\n')[1];
+  const jobNames = [...jobsSection.matchAll(/^  ([a-z0-9_-]+):\n/gm)].map((m) => m[1]);
+  assert.deepEqual(jobNames, ['begin', 'progress', 'feedback', 'finish']);
+  checks += 1;
+
+  const beginJob = jobBlock(workflow, 'begin');
+  const progressJob = jobBlock(workflow, 'progress');
+  const feedbackJob = jobBlock(workflow, 'feedback');
+  const finishJob = jobBlock(workflow, 'finish');
+
+  // 3. `begin` job gate, concurrency, permissions, and secret isolation.
+  const ifMatch = beginJob.match(/^    if: >-\n((?:      .*\n)+)/m);
+  assert.ok(ifMatch, 'Missing begin job if expression');
+  const beginIf = ifMatch[1]
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .join(' ');
+
+  const sha = 'a'.repeat(40);
   const gateCases = [
-    [{ actor: 'alex', isPr: true, body: '/review' }, true],
-    [{ actor: 'alex', isPr: true, body: '/review check retries' }, true],
-    [{ actor: 'alex', isPr: true, body: '/reviewer' }, true], // rejected by Authorize step
-    [{ actor: 'alex', isPr: true, body: 'please /review' }, false],
-    [{ actor: 'alex', isPr: true, body: ' /review' }, false],
-    [{ actor: 'alex', isPr: false, body: '/review' }, false],
-    [{ actor: 'dependabot[bot]', isPr: true, body: '/review' }, false],
-    [{ actor: 'struct-review[bot]', isPr: true, body: '/review' }, false],
-    [{ actor: 'custom-review[bot]', reviewBotVar: 'custom-review[bot]', isPr: true, body: '/review' }, false],
-    [{ actor: 'struct-review[bot]', reviewBotVar: 'custom-review[bot]', isPr: true, body: '/review' }, true],
+    [{}, true],
+    [{ mode: 'feedback' }, true],
+    [{ mode: 'approve' }, true],
+    [{ mode: '' }, false],
+    [{ mode: 'disabled' }, false],
+    [{ repository: 'other/agent-skills' }, false],
+    [{ runAttempt: 2 }, false],
+    [{ eventName: 'pull_request' }, false],
+    [{ isPr: false }, false],
+    [{ senderType: 'Bot' }, false],
+    [{ senderType: 'Organization' }, false],
+    [{ body: `/review ${sha}` }, true],
+    [{ body: '/review ' }, true],
+    [{ body: '/reviewer' }, false],
+    [{ body: 'please /review' }, false],
+    [{ body: ' /review' }, false],
+    [{ body: '/review\ncheck' }, false],
+    [{ body: '' }, false],
+    [{ association: 'OWNER' }, true],
+    [{ association: 'MEMBER' }, true],
+    [{ association: 'COLLABORATOR' }, true],
+    [{ association: 'CONTRIBUTOR' }, false],
+    [{ association: 'FIRST_TIME_CONTRIBUTOR' }, false],
+    [{ association: 'FIRST_TIMER' }, false],
+    [{ association: 'NONE' }, false],
+    [{ association: 'MANNEQUIN' }, false],
   ];
   for (const [input, expected] of gateCases) {
-    assert.equal(evaluateAuthorizeGate(authorizeIf, input), expected);
+    assert.equal(evaluateBeginGate(beginIf, input), expected, `Gate mismatch for ${JSON.stringify(input)}`);
     checks += 1;
   }
 
-  // 4. pr-review job depends on authorize, checks allowed == 'true', and keeps read-only GITHUB_TOKEN.
-  const reviewJob = jobBlock('pr-review');
-  assert.match(reviewJob, /^    needs: authorize\n    if: needs\.authorize\.outputs\.allowed == 'true'\n/m);
   assert.match(
-    reviewJob,
-    /^    permissions:\n      contents: read\n      pull-requests: read\n    env:\n/m,
-  );
-  checks += 2;
-
-  // 5. Every Action `uses:` is pinned to a 40-hex commit SHA.
-  const usesLines = [...workflow.matchAll(/^\s*uses:\s*(.+)$/gm)].map((m) => m[1].trim());
-  assert.ok(usesLines.length >= 11, `Expected pinned Action uses, found ${usesLines.length}`);
-  for (const ref of usesLines) {
-    assert.match(
-      ref,
-      /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[0-9a-f]{40}(\s+#.*)?$/,
-      `Action is not pinned to a full commit SHA: ${ref}`,
-    );
-    checks += 1;
-  }
-
-  // 6. Token scoping and pre-inference revocation invariants:
-  //    - Before Codex: only `checks: write` (for Start check run) is minted as a
-  //      write token, and both pre-review tokens are strictly revoked (HTTP 204)
-  //      before inference starts.
-  //    - During Codex: no GitHub token is passed.
-  //    - After Codex: `pull-requests: write` is isolated to posting/failure steps
-  //      and `checks: write` is isolated to finishing the check run.
-  const [beforeCodex, codexAndAfter] = reviewJob.split('      - name: Run Codex');
-  assert.ok(codexAndAfter, 'Missing Run Codex step');
-  const [codexBlock, afterCodex] = codexAndAfter.split('      - name: Mint write GitHub App token (posting)');
-  assert.ok(afterCodex, 'Missing Mint write GitHub App token (posting) step');
-
-  assert.deepEqual(beforeCodex.match(/permission-.*: write/g), ['permission-checks: write']);
-  assert.match(
-    beforeCodex,
-    /id: review-gh-checks-start[\s\S]*?skip-token-revoke: true[\s\S]*?permission-checks: write[\s\S]*?- name: Start check run[\s\S]*?github-token: \$\{\{ steps\.review-gh-checks-start\.outputs\.token \}\}/,
+    beginJob,
+    /^    concurrency:\n      group: struct-review-\$\{\{ github\.event\.issue\.number \}\}-\$\{\{ github\.event\.comment\.id \}\}\n      cancel-in-progress: false\n/m,
   );
   assert.match(
-    beforeCodex,
-    /Revoke pre-review App tokens before inference[\s\S]*?steps\.review-gh-read\.outputs\.token \|\| steps\.review-gh-checks-start\.outputs\.token[\s\S]*?READ_TOKEN: \$\{\{ steps\.review-gh-read\.outputs\.token \}\}[\s\S]*?CHECKS_START_TOKEN: \$\{\{ steps\.review-gh-checks-start\.outputs\.token \}\}[\s\S]*?"\$status" != 204[\s\S]*?test "\$failed" = 0/,
+    beginJob,
+    /^    permissions:\n      contents: read\n(?:\s*#.*\n)*      pull-requests: write\n      issues: write\n/m,
   );
-  assert.doesNotMatch(codexBlock, /permission-.*: write/);
-  assert.match(codexBlock, /GH_TOKEN: ''\n\s+GITHUB_TOKEN: ''/);
-  assert.match(codexBlock, /`struct-review\[bot\]`/);
-  assert.match(codexBlock, /App-owned check named `PR Review`/);
-  assert.doesNotMatch(workflow, /review-monkey\[bot\]/);
-  assert.match(afterCodex, /steps\.run_codex\.outcome == 'success' \|\| steps\.run_codex\.outcome == 'failure'/);
+  assert.doesNotMatch(beginJob, /contents: write|checks: write|secrets\.|environment:/);
+  assert.match(beginJob, /run: python3 -B \.github\/reviewer\/status\.py begin/);
+  checks += 4;
+
+  // 4. `progress` job uses github.token with checks: write only and no secrets.
+  assert.match(progressJob, /^    needs: begin\n    if: needs\.begin\.outputs\.target != ''\n/m);
+  assert.match(progressJob, /^    permissions:\n      contents: read\n      checks: write\n/m);
+  assert.doesNotMatch(progressJob, /contents: write|pull-requests: write|issues: write|secrets\.|environment:/);
+  assert.match(progressJob, /run: python3 -B \.github\/reviewer\/status\.py progress/);
+  checks += 4;
+
+  // 5. `feedback` job: per-PR concurrency without cancel-in-progress, environment: struct-review,
+  //    read-only github.token, trusted main pin, workflow continuity check, Codex v1.16 read-only
+  //    with no GitHub token, single App token minted AFTER validate with pull-requests: write only.
+  assert.match(
+    feedbackJob,
+    /^    needs: begin\n    if: needs\.begin\.result == 'success' && needs\.begin\.outputs\.target != '' && github\.run_attempt == 1\n/m,
+  );
+  assert.match(
+    feedbackJob,
+    /^    concurrency:\n      group: struct-review-feedback-\$\{\{ github\.event\.issue\.number \}\}\n      cancel-in-progress: false\n/m,
+  );
+  assert.match(feedbackJob, /^    environment: struct-review\n/m);
+  assert.match(feedbackJob, /^    timeout-minutes: 40\n/m);
+  assert.doesNotMatch(feedbackJob, /^    permissions:/m, 'feedback job must inherit top-level read-only permissions');
+  assert.match(feedbackJob, /STRUCT_REVIEW_MODE: \$\{\{ vars\.STRUCT_REVIEW_MODE \}\}/);
+  assert.match(feedbackJob, /APP_SLUG: \$\{\{ vars\.STRUCT_REVIEW_APP_SLUG \}\}/);
+  assert.match(feedbackJob, /gh api "repos\/\$GITHUB_REPOSITORY\/git\/ref\/heads\/main" --jq \.object\.sha/);
+  assert.match(feedbackJob, /ref: \$\{\{ steps\.base\.outputs\.sha \}\}/);
+  assert.match(feedbackJob, /git merge-base --is-ancestor "\$GITHUB_SHA" HEAD/);
+  assert.match(feedbackJob, /git diff --quiet "\$GITHUB_SHA" HEAD -- \.github\/workflows\/struct-review\.yml/);
+  checks += 11;
+
+  // Codex action pin (v1.16), explicit CLI pin, timeouts, and isolation checks.
+  const codexIdx = feedbackJob.indexOf('openai/codex-action@');
+  const validateIdx = feedbackJob.indexOf('python3 -B .github/reviewer/run.py validate');
+  const appMintIdx = feedbackJob.indexOf('actions/create-github-app-token@');
+  const deliverIdx = feedbackJob.indexOf('python3 -B .github/reviewer/run.py deliver');
+  assert.ok(codexIdx > 0 && validateIdx > codexIdx && appMintIdx > validateIdx && deliverIdx > appMintIdx,
+    'Steps must execute in order: Codex -> validate -> App token mint -> deliver');
+  assert.match(
+    feedbackJob,
+    /timeout-minutes: 30\n\s+uses: openai\/codex-action@72a8252ca7bc8723ad872daa57b92783c378dc11 # v1\.16\n/,
+  );
+  assert.match(feedbackJob, /codex-version: 0\.160\.1\n/);
+  assert.match(feedbackJob, /openai-api-key: \$\{\{ secrets\.STRUCT_REVIEW_AZURE_KEY \}\}/);
+  assert.match(
+    feedbackJob,
+    /responses-api-endpoint: https:\/\/\$\{\{ vars\.STRUCT_REVIEW_AZURE_RESOURCE \}\}\.openai\.azure\.com\/openai\/v1\/responses/,
+  );
+  assert.match(feedbackJob, /allow-bots: false/);
+  assert.match(feedbackJob, /permission-profile: ':read-only'/);
+  assert.match(feedbackJob, /safety-strategy: drop-sudo/);
+  checks += 8;
+
+  // App token minted exactly once with only permission-pull-requests: write scoped to agent-skills.
+  const appTokenMints = [...feedbackJob.matchAll(/actions\/create-github-app-token@/g)];
+  assert.equal(appTokenMints.length, 1, 'Expected exactly one App token mint at delivery');
+  const appSection = feedbackJob.slice(appMintIdx, deliverIdx);
+  assert.match(appSection, /client-id: \$\{\{ vars\.STRUCT_REVIEW_CLIENT_ID \}\}/);
+  assert.match(appSection, /private-key: \$\{\{ secrets\.STRUCT_REVIEW_PRIVATE_KEY \}\}/);
+  assert.match(appSection, /repositories: agent-skills\n/);
   assert.deepEqual(
-    afterCodex.match(/permission-.*: write/g),
-    ['permission-pull-requests: write', 'permission-checks: write'],
+    appSection.match(/permission-[a-z-]+:\s*[a-z]+/g),
+    ['permission-pull-requests: write'],
+  );
+  assert.doesNotMatch(workflow, /permission-(?:checks|contents|issues): write/);
+  checks += 6;
+
+  // 6. `finish` job closes check/reactions using github.token and no secrets.
+  assert.match(
+    finishJob,
+    /^    needs: \[begin, progress, feedback\]\n    if: always\(\) && github\.run_attempt == 1 && \(needs\.begin\.outputs\.target != '' \|\| needs\.begin\.result == 'failure' \|\| needs\.begin\.result == 'cancelled'\)\n/m,
   );
   assert.match(
-    afterCodex,
-    /id: review-gh-checks-finish\n\s+if: always\(\) && steps\.check\.outputs\.check_run_id[\s\S]*?permission-checks: write[\s\S]*?- name: Finish check run\n\s+if: always\(\) && steps\.check\.outputs\.check_run_id && steps\.review-gh-checks-finish\.outputs\.token[\s\S]*?github-token: \$\{\{ steps\.review-gh-checks-finish\.outputs\.token \}\}/,
+    finishJob,
+    /^    permissions:\n      contents: read\n(?:\s*#.*\n)*      pull-requests: write\n      issues: write\n      checks: write\n/m,
   );
-  assert.doesNotMatch(workflow, /permission-(?:contents|issues): write/);
-  checks += 14;
+  assert.doesNotMatch(finishJob, /contents: write|secrets\.|environment:/);
+  assert.match(finishJob, /run: python3 -B \.github\/reviewer\/status\.py finish/);
+  checks += 4;
 
-  // 7. All embedded github-script steps parse cleanly.
-  for (const name of [
-    'Authorize the /review request',
-    'Start check run',
-    'Post Codex feedback',
-    'Handle failure',
-    'Finish check run',
+  // 7. No secrets anywhere outside `feedback`.
+  for (const [name, block] of [
+    ['begin', beginJob],
+    ['progress', progressJob],
+    ['finish', finishJob],
   ]) {
-    assert.equal(typeof step(name), 'function');
-    checks += 1;
+    assert.equal(block.includes('secrets.'), false, `${name} job must never reference secrets`);
+    assert.equal(block.includes('environment:'), false, `${name} job must not enter an environment`);
+    checks += 2;
   }
 
   return checks;
 }
 
-async function request(
-  {
-    login = 'alex',
-    type = 'User',
-    body = '/review now',
-    permission = 'write',
-    pr = true,
-    status,
-  },
-  expected,
-  { expectPermissionLookup } = {},
-) {
-  const context = {
-    repo,
-    payload: {
-      issue: { pull_request: pr, number: 3 },
-      comment: { body, user: { login, type } },
-      repository: { id: 1 },
-    },
-  };
-  const out = {};
-  const logs = { info: [], notice: [] };
-  const apiCalls = { permission: 0 };
-  const core = {
-    notice: (m) => logs.notice.push(m),
-    info: (m) => logs.info.push(m),
-    setOutput: (k, v) => (out[k] = v),
-  };
-  const github = {
-    rest: {
-      pulls: {
-        get: async () => { throw new Error('Authorization must not read the PR'); },
-      },
-      repos: {
-        getCollaboratorPermissionLevel: async (args) => {
-          apiCalls.permission += 1;
-          assert.deepEqual(args, { ...repo, username: login });
-          if (status) throw Object.assign(new Error('permission lookup failed'), { status });
-          return { data: { permission } };
-        },
-      },
-    },
-  };
-  await step('Authorize the /review request')(context, core, github, {
-    env: { REVIEW_BOT: 'example[bot]' },
-  });
-  assert.equal(out.allowed, String(expected));
-  assert.equal(out.pr_number, expected ? '3' : '');
-  if (expected) {
-    assert.equal(logs.info.length, 1);
-    assert.equal(logs.notice.length, 0);
-  } else {
-    assert.equal(logs.notice.length, 1);
-    assert.equal(logs.info.length, 0);
-  }
-  if (expectPermissionLookup !== undefined) {
-    assert.equal(apiCalls.permission, expectPermissionLookup ? 1 : 0);
-  }
-}
+function verifyAllWorkflowsAndCi() {
+  let checks = 0;
 
-async function testCheckRunSteps() {
-  let count = 0;
+  // Every `uses:` in every workflow file must be pinned to a full 40-hex commit SHA.
+  const workflowFiles = fs
+    .readdirSync(WORKFLOWS_DIR)
+    .filter((f) => f.endsWith('.yml') || f.endsWith('.yaml'))
+    .sort();
+  assert.deepEqual(workflowFiles, ['ci.yml', 'distribution.yml', 'struct-review.yml']);
+  checks += 1;
 
-  // Start check run — creates in_progress PR Review check on HEAD_SHA.
-  {
-    const out = {};
-    let created;
-    const core = { info() {}, setOutput: (k, v) => (out[k] = v) };
-    const github = {
-      rest: {
-        checks: {
-          create: async (r) => {
-            created = r;
-            return { data: { id: 99 } };
-          },
-        },
-      },
-    };
-    await step('Start check run')({ repo, runId: 11 }, core, github, { env: { HEAD_SHA: sha } });
-    assert.equal(out.check_run_id, 99);
-    assert.deepEqual(created, {
-      ...repo,
-      name: 'PR Review',
-      head_sha: sha,
-      status: 'in_progress',
-      details_url: 'https://github.com/company/plugin/actions/runs/11',
-    });
-    count += 1;
-  }
-
-  // Finish check run — maps success, failure, and cancelled job statuses.
-  for (const [jobStatus, expectedConclusion, summaryPattern] of [
-    ['success', 'success', /completed and feedback posted/],
-    ['failure', 'failure', /failed/],
-    ['cancelled', 'cancelled', /cancelled/],
-  ]) {
-    let updated;
-    const core = { info() {} };
-    const github = {
-      rest: {
-        checks: {
-          update: async (r) => {
-            updated = r;
-          },
-        },
-      },
-    };
-    await step('Finish check run')({ repo, runId: 11 }, core, github, {
-      env: { CHECK_RUN_ID: '99', JOB_STATUS: jobStatus },
-    });
-    assert.equal(updated.check_run_id, 99);
-    assert.equal(updated.status, 'completed');
-    assert.equal(updated.conclusion, expectedConclusion);
-    assert.equal(updated.output.title, `PR review ${expectedConclusion}`);
-    assert.match(updated.output.summary, summaryPattern);
-    count += 1;
-  }
-
-  return count;
-}
-
-async function post(
-  {
-    access,
-    association = 'MEMBER',
-    fork = false,
-    bot = false,
-    pullUser,
-    headSha = sha,
-    files,
-    output = { summary: 'Reviewed', findings: [] },
-    rawOutput,
-    labelStatus,
-    approveError,
-    expectFailureStatus,
-    assertResult,
-  },
-  expected,
-) {
-  const calls = [];
-  const recorded = { reviews: [], comments: [], checks: [] };
-  const context = { repo, runId: 11 };
-  const core = { info() {}, warning() {}, error() {} };
-  const proc = {
-    cwd: () => '/fixture',
-    env: {
-      PR_NUMBER: '3',
-      HEAD_SHA: sha,
-      MAX_AI_APPROVE_LINES: '1000',
-      AI_APPROVED_LABEL: 'ai-approved',
-      CHECK_RUN_ID: '4',
-      JOB_STATUS: 'success',
-    },
-  };
-  const fixtureRequire = (name) => {
-    if (name === 'path') return path;
-    assert.equal(name, 'fs');
-    return {
-      readFileSync: (file) => {
-        assert.equal(file, '/fixture/codex-output.json');
-        if (rawOutput instanceof Error) throw rawOutput;
-        if (typeof rawOutput === 'string') return rawOutput;
-        return JSON.stringify(output);
-      },
-    };
-  };
-  const prFiles = files || [
-    { filename: 'README.md', additions: 1, deletions: 0, patch: '@@ -1 +1,2 @@\n a\n+b' },
-  ];
-  const prAuthor = pullUser !== undefined ? pullUser : bot ? { login: 'ci[bot]', type: 'Bot' } : user;
-  const github = {
-    paginate: async () => prFiles,
-    rest: {
-      repos: {
-        getCollaboratorPermissionLevel: async ({ username }) => {
-          assert.equal(username, prAuthor.login);
-          calls.push('permission');
-          if (typeof access === 'number') throw Object.assign(new Error('API'), { status: access });
-          return { data: { permission: access } };
-        },
-      },
-      pulls: {
-        get: async () => ({
-          data: {
-            author_association: association,
-            user: prAuthor,
-            head: { sha: headSha, repo: { full_name: fork ? 'other/plugin' : 'company/plugin' } },
-          },
-        }),
-        createReview: async (r) => {
-          assert.equal(r.commit_id, sha);
-          if (r.event === 'APPROVE' && approveError) {
-            throw Object.assign(new Error(approveError.message), { status: approveError.status });
-          }
-          recorded.reviews.push(r);
-          calls.push(r.event);
-        },
-      },
-      issues: {
-        createComment: async (r) => {
-          recorded.comments.push(r);
-          calls.push(r.body.includes('review failed') ? 'failure notice' : 'comment');
-        },
-        addLabels: async (r) => {
-          if (labelStatus) throw Object.assign(new Error('label error'), { status: labelStatus });
-          calls.push(...r.labels);
-        },
-      },
-      checks: {
-        update: async (r) => {
-          assert.equal(r.check_run_id, 4);
-          assert.equal(r.status, 'completed');
-          recorded.checks.push(r);
-          calls.push(r.conclusion);
-        },
-      },
-    },
-  };
-  const run = (name) => step(name)(context, core, github, proc, fixtureRequire);
-  try {
-    await run('Post Codex feedback');
-    assert.equal(expectFailureStatus, undefined, 'Expected Post Codex feedback to fail');
-  } catch (e) {
-    if (rawOutput !== undefined) assert.match(e.message, /No structured review/);
-    else {
-      assert.notEqual(expectFailureStatus, undefined);
-      assert.equal(e.status, expectFailureStatus);
-    }
-    proc.env.JOB_STATUS = 'failure';
-    await run('Handle failure');
-  }
-  await run('Finish check run');
-  assert.deepEqual(calls, expected);
-  if (assertResult) assertResult(recorded);
-}
-
-(async () => {
-  const structureChecks = verifyWorkflowStructure();
-  console.log(`${structureChecks} workflow structure checks passed`);
-
-  // Authorization cases
-  let requestCount = 0;
-  const runRequest = async (opts, expected, expectations) => {
-    await request(opts, expected, expectations);
-    requestCount += 1;
-  };
-  for (const permission of ['write', 'maintain', 'admin']) {
-    await runRequest({ permission }, true, { expectPermissionLookup: true });
-  }
-  for (const permission of ['read', 'none', 'triage']) {
-    await runRequest({ permission }, false, { expectPermissionLookup: true });
-  }
-  for (const body of ['/review', '/review now', '/review\ncheck this', '/review\tcheck']) {
-    await runRequest({ body }, true, { expectPermissionLookup: true });
-  }
-  for (const body of ['please /review', ' /review', '/reviewer', '']) {
-    await runRequest({ body }, false, { expectPermissionLookup: false });
-  }
-  await runRequest({ pr: false }, false, { expectPermissionLookup: false });
-  await runRequest({ type: 'Organization' }, false, { expectPermissionLookup: false });
-  await runRequest({ status: 404 }, false, { expectPermissionLookup: true });
-  for (const status of [403, 500]) {
-    await assert.rejects(request({ status }, false), (e) => e.status === status);
-    requestCount += 1;
-  }
-  await runRequest({ type: 'Bot' }, false, { expectPermissionLookup: false });
-  await runRequest({ type: 'Bot', login: 'dependabot[bot]' }, false, {
-    expectPermissionLookup: false,
-  });
-  await runRequest({ type: 'Bot', login: 'example[bot]' }, false, {
-    expectPermissionLookup: false,
-  });
-  console.log(`${requestCount} request cases passed`);
-
-  // Check-run lifecycle steps
-  const checkRunCount = await testCheckRunSteps();
-  console.log(`${checkRunCount} check-run cases passed`);
-
-  let postCount = 0;
-  const runPost = async (opts, expected) => {
-    await post(opts, expected);
-    postCount += 1;
-  };
-  const approval = ['APPROVE', 'ai-approved', 'success'];
-
-  // Formerly trusted associations without current write permission never approve.
-  for (const association of ['OWNER', 'MEMBER', 'COLLABORATOR']) {
-    for (const access of ['read', 'none', 404]) {
-      await runPost(
-        {
-          access,
-          association,
-          assertResult: ({ comments }) => {
-            assert.equal(comments.length, 1);
-            assert.match(comments[0].body, /GitHub User account and current write access/i);
-          },
-        },
-        ['permission', 'comment', 'success'],
+  for (const file of workflowFiles) {
+    const content = fs.readFileSync(path.join(WORKFLOWS_DIR, file), 'utf8');
+    const usesLines = [...content.matchAll(/^\s*(?:-\s*)?uses:\s*(.+)$/gm)].map((m) => m[1].trim());
+    assert.ok(usesLines.length >= 1, `Expected at least one action in ${file}`);
+    for (const ref of usesLines) {
+      assert.match(
+        ref,
+        /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[0-9a-f]{40}(\s+#.*)?$/,
+        `${file}: Action is not pinned to a full 40-hex commit SHA: ${ref}`,
       );
+      checks += 1;
     }
+    assert.doesNotMatch(content, /pull_request_target/, `${file} must not use pull_request_target`);
+    checks += 1;
   }
 
-  // Current write/maintain/admin authors approve on matching HEAD_SHA.
-  for (const access of ['write', 'maintain', 'admin']) {
-    await runPost({ access }, ['permission', ...approval]);
-  }
+  // Verify ci.yml covers pull_request, merge_group, fork safety, actionlint, and reviewer tests.
+  assert.match(ciWorkflow, /\n  pull_request:\n    branches: \[main\]\n/m);
+  assert.match(ciWorkflow, /\n  merge_group:\n    types: \[checks_requested\]\n/m);
+  assert.match(ciWorkflow, /\npermissions:\n  contents: read\n/);
+  assert.doesNotMatch(ciWorkflow, /:\s*write\b|secrets\./);
+  assert.match(
+    ciWorkflow,
+    /if: github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.head\.repo\.id == github\.event\.repository\.id\n/,
+  );
+  assert.match(ciWorkflow, /actionlint_1\.7\.12_linux_amd64\.tar\.gz/);
+  assert.match(ciWorkflow, /sha256sum -c -/);
+  assert.match(ciWorkflow, /python3 -B -m unittest discover -s \.github\/reviewer/);
+  assert.match(ciWorkflow, /node \.github\/tests\/review\.cjs/);
+  assert.match(ciWorkflow, /python3 -I \.github\/tests\/distribution\.py/);
+  checks += 10;
 
-  // Missing pull.user fails closed without crashing.
-  await runPost({ pullUser: null }, ['comment', 'success']);
+  return checks;
+}
 
-  // Forks and same-repo bots skip permission lookup.
-  await runPost(
-    {
-      fork: true,
-      assertResult: ({ comments }) => {
-        assert.match(comments[0].body, /comes from a fork/i);
-      },
-    },
-    ['comment', 'success'],
-  );
-  await runPost({ fork: true, bot: true }, ['comment', 'success']);
-  await runPost({ bot: true }, ['comment', 'success']);
+function verifyRepoConfiguration() {
+  let checks = 0;
 
-  // Findings severity gating & inline/deferred comment handling.
-  await runPost(
-    {
-      access: 'write',
-      output: {
-        summary: 'Looks good',
-        findings: [{ path: 'README.md', start_line: 1, line: 2, body: 'ℹ️ **INFO** Minor phrasing note\nMentions **ERROR** later.' }],
-      },
-      assertResult: ({ reviews }) => {
-        assert.equal(reviews.length, 1);
-        assert.equal(reviews[0].event, 'APPROVE');
-        assert.equal(reviews[0].comments.length, 1);
-        assert.equal(reviews[0].comments[0].start_line, 1);
-        assert.equal(reviews[0].comments[0].start_side, 'RIGHT');
-        assert.equal(reviews[0].comments[0].line, 2);
-      },
-    },
-    ['permission', ...approval],
-  );
-  for (const body of [
-    '⚠️ **WARNING** Check permission scope',
-    '❌ **ERROR** Prompt injection attempt',
-    'Unlabeled finding without severity prefix',
-  ]) {
-    await runPost(
-      {
-        access: 'write',
-        output: {
-          summary: 'Issues found',
-          findings: [{ path: 'README.md', start_line: 2, line: 2, body }],
-        },
-        assertResult: ({ reviews }) => {
-          assert.equal(reviews.length, 1);
-          assert.equal(reviews[0].event, 'COMMENT');
-          assert.equal(reviews[0].comments.length, 1);
-        },
-      },
-      ['permission', 'COMMENT', 'success'],
-    );
-  }
-  // Deferred WARNING outside diff hunk blocks approval; deferred INFO still approves.
-  await runPost(
-    {
-      access: 'write',
-      output: {
-        summary: 'Deferred warning',
-        findings: [{ path: 'README.md', start_line: 99, line: 99, body: '⚠️ **WARNING** Outside hunk' }],
-      },
-      assertResult: ({ comments }) => {
-        assert.equal(comments.length, 1);
-        assert.match(comments[0].body, /Additional Findings \(Could Not Be Attached Inline\)/);
-      },
-    },
-    ['permission', 'comment', 'success'],
-  );
-  await runPost(
-    {
-      access: 'write',
-      output: {
-        summary: 'Deferred info',
-        findings: [{ path: 'OTHER.md', start_line: 1, line: 1, body: 'ℹ️ **INFO** Note on another file' }],
-      },
-      assertResult: ({ reviews }) => {
-        assert.equal(reviews.length, 1);
-        assert.equal(reviews[0].event, 'APPROVE');
-        assert.match(reviews[0].body, /Additional Findings \(Could Not Be Attached Inline\)/);
-      },
-    },
-    ['permission', ...approval],
-  );
-  // Untrusted author with inline INFO finding keeps inline comments as COMMENT review.
-  await runPost(
-    {
-      access: 'read',
-      output: {
-        summary: 'Small note',
-        findings: [{ path: 'README.md', start_line: 2, line: 2, body: 'ℹ️ **INFO** Nice tweak' }],
-      },
-      assertResult: ({ reviews }) => {
-        assert.equal(reviews.length, 1);
-        assert.equal(reviews[0].event, 'COMMENT');
-        assert.equal(reviews[0].comments.length, 1);
-      },
-    },
-    ['permission', 'COMMENT', 'success'],
-  );
+  const contextPy = fs.readFileSync(path.join(REVIEWER_DIR, 'context.py'), 'utf8');
+  const transportPy = fs.readFileSync(path.join(REVIEWER_DIR, 'transport.py'), 'utf8');
+  const verdictPy = fs.readFileSync(path.join(REVIEWER_DIR, 'verdict.py'), 'utf8');
+  const promptMd = fs.readFileSync(path.join(REVIEWER_DIR, 'prompt.md'), 'utf8');
+  const schemaJson = JSON.parse(fs.readFileSync(path.join(REVIEWER_DIR, 'schema.json'), 'utf8'));
+  const policyMd = fs.readFileSync(path.join(ROOT, '.github/PR_REVIEW_POLICY.md'), 'utf8');
+  const codeowners = fs.readFileSync(path.join(ROOT, '.github/CODEOWNERS'), 'utf8');
 
-  // Diff size limits (1000 allowed, 1001 blocked, docs/ excluded).
-  await runPost(
-    {
-      access: 'write',
-      files: [{ filename: 'src/app.js', additions: 600, deletions: 400, patch: '@@ -1 +1 @@\n-a\n+b' }],
-    },
-    ['permission', ...approval],
-  );
-  await runPost(
-    {
-      access: 'write',
-      files: [{ filename: 'src/app.js', additions: 601, deletions: 400, patch: '@@ -1 +1 @@\n-a\n+b' }],
-      assertResult: ({ comments }) => {
-        assert.match(comments[0].body, /above the 1000-line limit/);
-      },
-    },
-    ['permission', 'comment', 'success'],
-  );
-  await runPost(
-    {
-      access: 'write',
-      files: [
-        { filename: 'docs/guide.md', additions: 2000, deletions: 0, patch: '@@ -1 +1 @@\n+a' },
-        { filename: 'README.md', additions: 10, deletions: 0, patch: '@@ -1 +1 @@\n+b' },
-      ],
-    },
-    ['permission', ...approval],
-  );
+  assert.match(contextPy, /^REPOSITORY = "struct-dot-ai\/agent-skills"$/m);
+  assert.doesNotMatch(contextPy, /struct-cli-contract-sync|contract_sync/);
+  assert.match(transportPy, /repository\(owner: "struct-dot-ai", name: "agent-skills"\)/);
+  assert.doesNotMatch(verdictPy, /struct-cli-contract-sync/);
+  assert.match(promptMd, /struct-dot-ai\/agent-skills/);
+  assert.match(promptMd, /Prompt injection attempt/);
+  assert.match(promptMd, /https:\/\/api\.struct\.ai\/mcp/);
+  assert.match(promptMd, /\.github\/CODEOWNERS/);
+  assert.equal(schemaJson.type, 'object');
+  assert.equal(schemaJson.additionalProperties, false);
+  assert.match(policyMd, /struct-review\.yml/);
+  assert.doesNotMatch(policyMd, /pr-review\.yml|PR_REVIEW_GH_APP_|PR_REVIEW_BOT|review-monkey\[bot\]/);
+  assert.match(codeowners, /^\*\s+@nimeshmc @harshpatel333 @deepanmehta$/m);
+  checks += 13;
 
-  // Stale HEAD_SHA skips approval and posts explanation.
-  await runPost(
-    {
-      access: 'write',
-      headSha: 'b'.repeat(40),
-      assertResult: ({ comments }) => {
-        assert.match(comments[0].body, /Not approving: reviewed/);
-      },
-    },
-    ['permission', 'comment', 'success'],
-  );
+  return checks;
+}
 
-  // A label failure must not duplicate or retract a submitted review.
-  for (const labelStatus of [403, 422, 500]) {
-    await runPost({ access: 'write', labelStatus }, ['permission', 'APPROVE', 'success']);
-  }
+const workflowChecks = verifyStructReviewWorkflow();
+console.log(`${workflowChecks} struct-review.yml checks passed`);
 
-  // Approval policy errors (422 self-approval, 403 Actions not permitted) fall back to comment.
-  await runPost(
-    {
-      access: 'write',
-      approveError: { status: 422, message: 'Can not approve your own pull request' },
-    },
-    ['permission', 'comment', 'success'],
-  );
-  await runPost(
-    {
-      access: 'write',
-      approveError: { status: 403, message: 'GitHub Actions is not permitted to create or approve pull requests' },
-    },
-    ['permission', 'comment', 'success'],
-  );
+const ciChecks = verifyAllWorkflowsAndCi();
+console.log(`${ciChecks} workflow SHA-pin and CI checks passed`);
 
-  // Missing or invalid output never posts a model transcript.
-  const malformed = [null, {}, { path: 'README.md', body: '  ' }, { body: 'warning' }];
-  for (const rawOutput of [
-    new Error('ENOENT'), 'unstructured response', '{"summary":"Missing findings"}',
-    ...malformed.map(item => JSON.stringify({ summary: 'Review', findings: [item] })),
-  ]) {
-    await runPost({
-      rawOutput,
-      assertResult: ({ comments }) => {
-        assert.match(comments[0].body, /review failed/);
-        assert.doesNotMatch(comments[0].body, /unstructured response/);
-      },
-    }, ['failure notice', 'failure']);
-  }
-
-  for (const status of [403, 500]) {
-    await runPost(
-      {
-        access: status,
-        expectFailureStatus: status,
-        assertResult: ({ comments }) => {
-          assert.match(comments[0].body, /actions\/runs\/11/);
-        },
-      },
-      ['permission', 'failure notice', 'failure'],
-    );
-  }
-
-  console.log(`${postCount} posting cases passed`);
-})();
+const configChecks = verifyRepoConfiguration();
+console.log(`${configChecks} reviewer repository configuration checks passed`);
