@@ -113,8 +113,8 @@ tests, comments or formatting only, write
   covering both healthy and mismatched environments, and verify checksums.
 - **Workflow, reviewer, or release-tooling changes**: run `python3 -B -m unittest
   discover -s .github/reviewer`, `node .github/tests/review.cjs`, `python3 -I
-  .github/tests/distribution.py`, `python3 -I .github/tests/releases.py -v` (on
-  a reviewed checkout containing the pinned release source commit), and
+  .github/tests/distribution.py`, `python3 -B -I .github/tests/releases.py -v`
+  (on a clean reviewed `HEAD` checkout with matching working-tree files), and
   `actionlint` locally, and rehearse live GitHub event, environment, token, and
   App-posting behavior in an isolated public repository (see
   [`.github/releases/README.md`](./releases/README.md)).
