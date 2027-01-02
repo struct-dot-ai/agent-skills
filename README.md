@@ -33,7 +33,7 @@ codex plugin add struct@struct-marketplace
 
 ## Cursor and other agents
 
-For Cursor, copy the skill directories from [`plugins/struct/skills`](plugins/struct/skills) (`struct-setup` and `struct-debug`) into `.cursor/skills/` in your project and [connect Struct MCP](https://docs.struct.ai/mcp/connect). Other Agent Skills clients can use their documented skill directory. The [release downloads](https://github.com/struct-dot-ai/agent-skills/releases) are for agents that accept a portable ZIP.
+For Cursor, copy the skill directories from [`plugins/struct/skills`](plugins/struct/skills) (`struct-setup` and `struct-debug`) into `.cursor/skills/` in your project and [connect Struct MCP](https://docs.struct.ai/mcp/connect). If upgrading an existing standalone install, preserve any local edits and then remove or archive only `.cursor/skills/struct-observability` so the old skill does not compete with `struct-setup` and `struct-debug` (keep unrelated skills and your existing Struct MCP connection). Other Agent Skills clients can use their documented skill directory. The [release downloads](https://github.com/struct-dot-ai/agent-skills/releases) are for agents that accept a portable ZIP.
 
 If you already use Struct MCP or have a custom endpoint, install only the skills and reuse your connection. The bundled server connects to `https://api.struct.ai/mcp`. A CLI login and an MCP sign-in are separate. Choose the intended workspace and start with read access.
 
