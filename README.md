@@ -5,7 +5,7 @@ Struct is a dynamic observability platform. Use your coding agent to set up Stru
 - **`struct-setup`** — install Struct, configure CLI/MCP and `STRUCT_MODE`, instrument Python, Node.js, or OpenTelemetry apps, and verify data arrives.
 - **`struct-debug`** — investigate live issues and alerts, add or change logs, traces, and metrics at runtime with Observations, and cover merged PRs with monitors.
 - **`struct-query`** — run read-only Struct QL queries over existing logs, traces, and metrics, inspect spans or log records, and review observability health.
-- **`struct-observability`** *(deprecated)* — compatibility pointer kept through `0.6` that routes to the three skills above.
+- **`struct-observability`** *(deprecated)* — compatibility pointer kept through `0.6.x` (removal planned for `0.7.0`) that routes to the three skills above.
 
 It uses your authorized Struct workspace. Installing the plugin does not install an SDK in your application.
 

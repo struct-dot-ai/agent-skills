@@ -20,8 +20,9 @@ OMITTED_README_LINKS = (
     'python/v3/struct-python-check.py',
 )
 PORTABLE_RELEASE_NOTES = (
-    'Install struct@struct-marketplace to set up, preview and verify live Observations, '
-    'including during supported workspace trials. Includes Cloud plan guidance and an MIT license.'
+    'Install struct@struct-marketplace for dynamic observability with three task-specific skills '
+    '(struct-setup, struct-debug, and struct-query) plus the deprecated struct-observability '
+    'compatibility pointer. Includes Struct Cloud MCP config, plan guidance, and an MIT license.'
 )
 MARKDOWN_LINK_RE = re.compile(r'\[[^\]]+\]\(([^)\s]+)\)')
 
@@ -151,7 +152,7 @@ def build_archives(repo, ref, out_dir, check_path=None):
             blob_cache[path] = read_blob(repo, commit, path)
         return blob_cache[path]
 
-    version, codex = CONTRACT.validate_distribution(get_blob, plugin_files, allow_legacy_0_5_0=True)
+    version, codex = CONTRACT.validate_distribution(get_blob, plugin_files)
     required_paths = [
         *MARKETPLACE_ROOT_FILES,
         *CONTRACT.CATALOG_PATHS,

@@ -1,11 +1,11 @@
 ---
 name: struct-observability
-description: Deprecated pointer skill for Struct dynamic observability. Kept through 0.6 for compatibility and routes to struct-setup, struct-debug, and struct-query. Prefer those task-specific skills directly.
+description: Deprecated pointer skill for Struct dynamic observability. Kept through 0.6.x (removal planned for 0.7.0) and routes to struct-setup, struct-debug, and struct-query. Prefer those task-specific skills directly.
 ---
 
 # Struct Observability (Deprecated)
 
-This skill is deprecated in Struct plugin 0.6.0 and will be removed in a later release. Load the matching task-specific skill instead:
+This skill is deprecated in Struct plugin 0.6.0, stays through `0.6.x` for compatibility, and is planned for removal in `0.7.0`. Load the matching task-specific skill instead:
 
 | Task | Skill |
 | --- | --- |

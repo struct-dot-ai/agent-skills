@@ -4,16 +4,18 @@ Client plugin marketplace installs from GitHub use the repository tree directly.
 Each downloadable GitHub release attaches two separately packaged ZIP archives:
 
 - **Single-plugin archive** (`struct-<version>.zip`, for example
-  `struct-0.5.0.zip`): contains the packaged skills (`struct-setup`,
-  `struct-debug`, `struct-query`, their `references/` files, and the deprecated
-  `struct-observability` pointer in `0.6.0`; `struct-observability` only in
-  `0.5.0`), the portable `plugin.json` and `mcp.json` connection configuration
-  for the hosted Struct endpoint, icons and license.
+  `struct-0.6.0.zip`): contains the packaged skills (`struct-setup`,
+  `struct-debug`, `struct-query`, their five `references/` files, and the
+  deprecated `struct-observability` compatibility pointer planned for removal
+  in `0.7.0`), the portable `plugin.json` and `mcp.json` connection
+  configuration for the hosted Struct endpoint, icons and license.
 - **Marketplace archive** (`struct-marketplace-<version>.zip`, for example
-  `struct-marketplace-0.5.0.zip`): includes the client marketplace catalogs
+  `struct-marketplace-0.6.0.zip`): includes the client marketplace catalogs
   (`.agents/plugins/marketplace.json`, `.claude-plugin/marketplace.json` and
   `.cursor-plugin/marketplace.json`) alongside the plugin files and a README
   describing installation from an extracted directory.
+
+`struct-v0.5.0` was never released; `struct-v0.6.0` is the first public release.
 
 ## Building the release archives
 
@@ -25,23 +27,20 @@ before writing any archive, and rewrites omitted relative `README.md` links (suc
 as `python/v3/struct-python-check.py`) to the pinned source commit on GitHub so
 extracted marketplace archives contain no broken relative links.
 
-For Struct 0.5.0 the reviewed source tree is commit
-`dbfa198b277def624f8e0589a87ec7cda83312bf` (which includes the `STRUCT_MODE` +
-custom address skill update from PR #18 and the distribution validation/reviewer
-hardening from PR #15). From a clean checkout of this repository, rebuild both
+**TODO (at release time):** Once PR #24 merges to `main`, record the merged
+commit SHA below and commit `.github/releases/struct-v0.6.0.sha256` from a
+clean checkout before publishing the release. From that checkout, rebuild both
 ZIPs and verify them against the approved checksum file:
 
 ```sh
 python3 -I .github/releases/build.py \
-  --ref dbfa198b277def624f8e0589a87ec7cda83312bf \
+  --ref <merged-commit> \
   --out ./dist \
-  --check .github/releases/struct-v0.5.0.sha256
+  --check .github/releases/struct-v0.6.0.sha256
 ```
 
-To run the release builder test suite locally (requires a reviewed checkout
-whose Git history contains the pinned source commit
-`dbfa198b277def624f8e0589a87ec7cda83312bf`, as `Plugin validation` does not run
-this suite):
+To run the release builder test suite locally on a reviewed checkout (as
+`Plugin validation` does not run this suite):
 
 ```sh
 python3 -I .github/tests/releases.py -v
@@ -61,7 +60,7 @@ From a directory holding both ZIPs (such as `./dist`), verify the digests with
 the checksum file from the approved default branch:
 
 ```sh
-sha256sum --check /path/to/agent-skills/.github/releases/struct-v0.5.0.sha256
+sha256sum --check /path/to/agent-skills/.github/releases/struct-v0.6.0.sha256
 ```
 
 On macOS, use `shasum -a 256 --check` in place of `sha256sum --check`.
@@ -147,10 +146,22 @@ out of evidence.
 
 ## Publishing the release
 
-An authorized publisher should create a draft release at the reviewed source
-commit (tag `struct-v0.5.0` at `dbfa198b277def624f8e0589a87ec7cda83312bf`),
-attach the verified files, check the draft, then publish with immutable releases
-enabled. Download both public files and run the same `sha256sum --check` command
-before linking them from documentation. Stop on a mismatch. Report concerns
-privately using the [security policy](../../SECURITY.md). Use a new version for
-changed assets.
+`struct-v0.5.0` was never released; `struct-v0.6.0` is the first public release.
+Once PR #24 merges to `main`, the reviewed source commit is filled in above, and
+`.github/releases/struct-v0.6.0.sha256` is reviewed and committed (TODO at
+release time), an authorized publisher should create a draft release attaching
+`struct-0.6.0.zip` and `struct-marketplace-0.6.0.zip`:
+
+```sh
+gh release create struct-v0.6.0 --draft \
+  --repo struct-dot-ai/agent-skills \
+  --target <merged-commit> \
+  --title "Struct 0.6.0" \
+  ./dist/struct-0.6.0.zip \
+  ./dist/struct-marketplace-0.6.0.zip
+```
+
+Check the draft, then publish with immutable releases enabled. Download both
+public files and run the same `sha256sum --check` command before linking them
+from documentation. Stop on a mismatch. Report concerns privately using the
+[security policy](../../SECURITY.md). Use a new version for changed assets.
