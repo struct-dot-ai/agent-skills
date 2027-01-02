@@ -1,7 +1,7 @@
 {
   "name": "struct",
-  "version": "0.5.0",
-  "description": "Set up Struct, investigate incidents and add live events, metrics and spans with Observations.",
+  "version": "0.6.0",
+  "description": "Dynamic observability with Struct. Set up SDKs, query logs, traces and metrics, and debug live issues with Observations.",
   "author": {
     "name": "VillageAI Inc.",
     "url": "https://struct.ai"
@@ -10,6 +10,7 @@
   "repository": "https://github.com/struct-dot-ai/agent-skills",
   "license": "MIT",
   "keywords": [
+    "dynamic-observability",
     "observability",
     "monitoring",
     "telemetry",

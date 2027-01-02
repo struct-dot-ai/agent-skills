@@ -12,10 +12,20 @@ MANIFESTS = (
     '.codex-plugin/plugin.json',
     '.cursor-plugin/plugin.json',
 )
-SKILL_REL = 'skills/struct-observability/SKILL.md'
-EXPECTED_PLUGIN_FILES = frozenset({
+SKILLS = (
+    'struct-setup',
+    'struct-debug',
+)
+SKILL_FILES = frozenset(f'skills/{name}/SKILL.md' for name in SKILLS)
+REFERENCE_FILES = frozenset({
+    'skills/struct-setup/references/workspace-and-auth.md',
+    'skills/struct-setup/references/sdks.md',
+    'skills/struct-debug/references/query-language.md',
+    'skills/struct-debug/references/observations.md',
+    'skills/struct-debug/references/monitors-and-friction.md',
+})
+BASE_PLUGIN_FILES = frozenset({
     *MANIFESTS,
-    SKILL_REL,
     'LICENSE',
     'mcp.json',
     '.mcp.json',
@@ -23,6 +33,7 @@ EXPECTED_PLUGIN_FILES = frozenset({
     'assets/icon-dark.png',
     'assets/struct.svg',
 })
+EXPECTED_PLUGIN_FILES = BASE_PLUGIN_FILES | SKILL_FILES | REFERENCE_FILES
 CATALOG_PATHS = (
     '.agents/plugins/marketplace.json',
     '.claude-plugin/marketplace.json',
@@ -134,19 +145,39 @@ def validate_distribution(read_bytes, plugin_files):
             'Unexpected MCP configuration',
         )
 
-    header, separator, body = read_bytes(f'{PLUGIN_ROOT}/{SKILL_REL}').decode('utf-8').partition('\n---\n')
-    match = re.fullmatch(r'---\nname: struct-observability\ndescription: (\S[^\n]*)', header)
-    require(separator and body.strip() and match, 'Check skill frontmatter')
-    desc = match.group(1)
-    scalar = desc.rstrip(' \t')
-    # Validate an unquoted YAML plain string scalar without external dependencies.
-    require(
-        desc[0] not in '[]{},#&*!|>\'"%@`:'
-        and not re.match(r'^[-?](?:\s|$)', desc)
-        and not re.search(r':(?:\s|$)|[ \t]#|[\x00-\x1f\x7f]', desc)
-        and not YAML_NON_STRING_RE.fullmatch(scalar),
-        'Check skill frontmatter',
-    )
+    for name in SKILLS:
+        header, separator, body = read_bytes(f'{PLUGIN_ROOT}/skills/{name}/SKILL.md').decode('utf-8').partition('\n---\n')
+        match = re.fullmatch(rf'---\nname: {re.escape(name)}\ndescription: (\S[^\n]*)', header)
+        require(separator and body.strip() and match, f'Check skill frontmatter: {name}')
+        desc = match.group(1)
+        scalar = desc.rstrip(' \t')
+        # Validate an unquoted YAML plain string scalar without external dependencies.
+        require(
+            desc[0] not in '[]{},#&*!|>\'"%@`:'
+            and not re.match(r'^[-?](?:\s|$)', desc)
+            and not re.search(r':(?:\s|$)|[ \t]#|[\x00-\x1f\x7f]', desc)
+            and not YAML_NON_STRING_RE.fullmatch(scalar),
+            f'Check skill frontmatter: {name}',
+        )
+        for ref in re.findall(r'(?:https?://)?[A-Za-z0-9._/-]*references/[A-Za-z0-9._/-]+\.md', body):
+            if ref.startswith(('http://', 'https://')):
+                continue
+            require(
+                ref.startswith('references/')
+                and '..' not in ref.split('/')
+                and f'skills/{name}/{ref}' in EXPECTED_PLUGIN_FILES,
+                f'Missing skill reference: {name}/{ref}',
+            )
+        for target in re.findall(r'\[[^\]]+\]\(([^)\s]+)\)', body):
+            if target.startswith(('http://', 'https://', 'mailto:', '#')):
+                continue
+            clean = target.split('#', 1)[0]
+            require(
+                clean.startswith('references/')
+                and '..' not in clean.split('/')
+                and f'skills/{name}/{clean}' in EXPECTED_PLUGIN_FILES,
+                f'Missing skill reference: {name}/{target}',
+            )
 
     notice = read_bytes('LICENSE')
     require(

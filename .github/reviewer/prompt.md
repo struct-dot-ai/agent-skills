@@ -11,7 +11,7 @@ The job log is public. Limit output to relevant excerpts. Never execute contribu
 **About this repository**
 `agent-skills` is the public distribution repository for Struct's coding-agent plugin, skills, and customer diagnostic scripts:
 - Marketplace catalogs in `.agents/plugins/marketplace.json`, `.claude-plugin/marketplace.json`, and `.cursor-plugin/marketplace.json`.
-- Plugin manifests, MCP configs, icons, and skills in `plugins/struct/` (notably `plugins/struct/skills/struct-observability/SKILL.md`).
+- Plugin manifests, MCP configs, icons, and skills in `plugins/struct/` (notably `plugins/struct/skills/struct-setup/SKILL.md` and `plugins/struct/skills/struct-debug/SKILL.md`).
 - Standalone Python environment checker scripts in `python/v*/struct-python-check.py` (published versions such as `python/v1/` and `python/v2/` are immutable once published so documented URLs and SHA-256 checksums stay valid).
 - Release checksum records in `.github/releases/` and GitHub Actions workflows in `.github/workflows/`.
 

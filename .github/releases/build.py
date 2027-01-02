@@ -20,8 +20,8 @@ OMITTED_README_LINKS = (
     'python/v3/struct-python-check.py',
 )
 PORTABLE_RELEASE_NOTES = (
-    'Install struct@struct-marketplace to set up, preview and verify live Observations, '
-    'including during supported workspace trials. Includes Cloud plan guidance and an MIT license.'
+    'Install struct@struct-marketplace for dynamic observability with two task-specific skills '
+    '(struct-setup and struct-debug). Includes Struct Cloud MCP config, plan guidance, and an MIT license.'
 )
 MARKDOWN_LINK_RE = re.compile(r'\[[^\]]+\]\(([^)\s]+)\)')
 
@@ -136,12 +136,7 @@ def build_archives(repo, ref, out_dir, check_path=None):
         if path.startswith(plugin_prefix)
     }
 
-    required_paths = [
-        *MARKETPLACE_ROOT_FILES,
-        *CONTRACT.CATALOG_PATHS,
-        *(f'{plugin_prefix}{rel}' for rel in sorted(CONTRACT.EXPECTED_PLUGIN_FILES)),
-    ]
-    for path in required_paths:
+    for path in (*MARKETPLACE_ROOT_FILES, *CONTRACT.CATALOG_PATHS):
         if path in modes:
             require(modes[path] in ('100644', '100755'), f'Expected regular file: {path}')
     for rel in plugin_files:
@@ -157,6 +152,11 @@ def build_archives(repo, ref, out_dir, check_path=None):
         return blob_cache[path]
 
     version, codex = CONTRACT.validate_distribution(get_blob, plugin_files)
+    required_paths = [
+        *MARKETPLACE_ROOT_FILES,
+        *CONTRACT.CATALOG_PATHS,
+        *(f'{plugin_prefix}{rel}' for rel in sorted(plugin_files)),
+    ]
 
     # Read remaining marketplace root files (e.g. README.md) and validate links
     # before touching out_dir so invalid inputs exit nonzero with zero ZIP output.
@@ -204,9 +204,13 @@ def build_archives(repo, ref, out_dir, check_path=None):
         'LICENSE': blob_cache[f'{plugin_prefix}LICENSE'],
         'assets/icon.png': blob_cache[f'{plugin_prefix}assets/icon.png'],
         'assets/icon-dark.png': blob_cache[f'{plugin_prefix}assets/icon-dark.png'],
-        'skills/struct-observability/SKILL.md': blob_cache[f'{plugin_prefix}{CONTRACT.SKILL_REL}'],
         'plugin.json': encode_json(portable_plugin),
         'mcp.json': encode_json(portable_mcp),
+        **{
+            rel: blob_cache[f'{plugin_prefix}{rel}']
+            for rel in sorted(plugin_files)
+            if rel.startswith('skills/')
+        },
     }
     marketplace_files = {path: blob_cache[path] for path in required_paths}
     marketplace_files['README.md'] = archive_readme

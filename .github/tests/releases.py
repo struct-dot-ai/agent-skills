@@ -1,19 +1,30 @@
 """Verify reproducible release archive building on a reviewed checkout only."""
 
+import importlib.util
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+sys.dont_write_bytecode = True
 import tempfile
 import unittest
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[2]
 BUILDER = ROOT / '.github/releases/build.py'
-CHECKSUMS = ROOT / '.github/releases/struct-v0.5.0.sha256'
-PINNED_SOURCE = 'dbfa198b277def624f8e0589a87ec7cda83312bf'
+CONTRACT_PATH = ROOT / '.github/distribution_contract.py'
+
+
+def load_contract():
+    spec = importlib.util.spec_from_file_location('distribution_contract', CONTRACT_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+CONTRACT = load_contract()
 
 
 def run_builder(*args):
@@ -26,31 +37,45 @@ def run_builder(*args):
 
 
 class ReleaseBuildTests(unittest.TestCase):
-    def test_pinned_release_reproducible_and_matches_checksums(self):
+    def test_head_release_reproducible_and_matches_generated_checksums(self):
+        codex_manifest = json.loads((ROOT / 'plugins/struct/.codex-plugin/plugin.json').read_text('utf-8'))
+        version = codex_manifest['version']
+        head_commit = subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip()
+        single_name = f'struct-{version}.zip'
+        marketplace_name = f'struct-marketplace-{version}.zip'
+        expected_skill_entries = sorted(
+            rel for rel in CONTRACT.EXPECTED_PLUGIN_FILES if rel.startswith('skills/')
+        )
+        expected_single_entries = sorted([
+            'LICENSE',
+            'assets/icon-dark.png',
+            'assets/icon.png',
+            'mcp.json',
+            'plugin.json',
+            *expected_skill_entries,
+        ])
+        expected_marketplace_entries = sorted([
+            'LICENSE',
+            'README.md',
+            *CONTRACT.CATALOG_PATHS,
+            *(f'{CONTRACT.PLUGIN_ROOT}/{rel}' for rel in CONTRACT.EXPECTED_PLUGIN_FILES),
+        ])
+
         with tempfile.TemporaryDirectory() as t1, tempfile.TemporaryDirectory() as t2:
             d1, d2 = Path(t1), Path(t2)
-            r1 = run_builder('--repo', str(ROOT), '--ref', PINNED_SOURCE, '--out', str(d1), '--check', str(CHECKSUMS))
+            r1 = run_builder('--repo', str(ROOT), '--ref', head_commit, '--out', str(d1))
             self.assertEqual(r1.returncode, 0, r1.stderr)
-            r2 = run_builder('--repo', str(ROOT), '--ref', PINNED_SOURCE, '--out', str(d2), '--check', str(CHECKSUMS))
+            checksums = d1 / f'struct-v{version}.sha256'
+            checksums.write_text(r1.stdout, encoding='utf-8')
+            r2 = run_builder('--repo', str(ROOT), '--ref', head_commit, '--out', str(d2), '--check', str(checksums))
             self.assertEqual(r2.returncode, 0, r2.stderr)
             self.assertEqual(r1.stdout, r2.stdout)
 
-            for name in ('struct-0.5.0.zip', 'struct-marketplace-0.5.0.zip'):
+            for name in (single_name, marketplace_name):
                 self.assertEqual((d1 / name).read_bytes(), (d2 / name).read_bytes())
 
-            with ZipFile(d1 / 'struct-0.5.0.zip') as zf:
-                names = zf.namelist()
-                self.assertEqual(
-                    names,
-                    [
-                        'LICENSE',
-                        'assets/icon-dark.png',
-                        'assets/icon.png',
-                        'mcp.json',
-                        'plugin.json',
-                        'skills/struct-observability/SKILL.md',
-                    ],
-                )
+            with ZipFile(d1 / single_name) as zf:
+                self.assertEqual(zf.namelist(), expected_single_entries)
                 for info in zf.infolist():
                     self.assertEqual(info.date_time, (1980, 1, 1, 0, 0, 0))
                     self.assertEqual(info.create_system, 3)
@@ -71,31 +96,32 @@ class ReleaseBuildTests(unittest.TestCase):
                 plugin = json.loads(zf.read('plugin.json').decode('utf-8'))
                 self.assertEqual(plugin['$schema'], 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json')
                 self.assertEqual(plugin['name'], 'struct')
-                self.assertEqual(plugin['version'], '0.5.0')
+                self.assertEqual(plugin['version'], version)
                 self.assertEqual(plugin['license'], 'MIT')
                 self.assertIn('interface', plugin['extensions']['com.openai'])
                 self.assertIn('publication', plugin['extensions']['com.openai'])
-                skill = zf.read('skills/struct-observability/SKILL.md').decode('utf-8')
-                self.assertIn('STRUCT_MODE=cloud', skill)
-                self.assertIn('STRUCT_TOKEN_ORIGIN', skill)
+                release_notes = plugin['extensions']['com.openai']['publication']['release_notes']
+                for skill_name in ('struct-setup', 'struct-debug'):
+                    self.assertIn(skill_name, release_notes)
+                setup_skill = zf.read('skills/struct-setup/SKILL.md').decode('utf-8')
+                self.assertIn('STRUCT_MODE=cloud', setup_skill)
+                self.assertIn('STRUCT_TOKEN_ORIGIN', setup_skill)
+                self.assertIn('@struct-ai/sdk/start', setup_skill)
+                debug_skill = zf.read('skills/struct-debug/SKILL.md').decode('utf-8')
+                self.assertIn('references/query-language.md', debug_skill)
+                self.assertNotIn('skills/struct-query/SKILL.md', zf.namelist())
+                self.assertNotIn('skills/struct-observability/SKILL.md', zf.namelist())
 
-            with ZipFile(d1 / 'struct-marketplace-0.5.0.zip') as zf:
-                names = zf.namelist()
-                self.assertEqual(names, sorted(names))
-                self.assertEqual(len(names), 15)
-                self.assertIn('.agents/plugins/marketplace.json', names)
-                self.assertIn('.claude-plugin/marketplace.json', names)
-                self.assertIn('.cursor-plugin/marketplace.json', names)
-                self.assertIn('README.md', names)
-                self.assertIn('LICENSE', names)
+            with ZipFile(d1 / marketplace_name) as zf:
+                self.assertEqual(zf.namelist(), expected_marketplace_entries)
                 readme = zf.read('README.md').decode('utf-8')
                 self.assertNotIn('](python/v3/struct-python-check.py)', readme)
                 self.assertIn(
-                    f'](https://github.com/struct-dot-ai/agent-skills/blob/{PINNED_SOURCE}/python/v3/struct-python-check.py)',
+                    f'](https://github.com/struct-dot-ai/agent-skills/blob/{head_commit}/python/v3/struct-python-check.py)',
                     readme,
                 )
-                skill = zf.read('plugins/struct/skills/struct-observability/SKILL.md').decode('utf-8')
-                self.assertIn('STRUCT_MODE=cloud', skill)
+                setup_skill = zf.read('plugins/struct/skills/struct-setup/SKILL.md').decode('utf-8')
+                self.assertIn('STRUCT_MODE=cloud', setup_skill)
                 for info in zf.infolist():
                     self.assertEqual(info.date_time, (1980, 1, 1, 0, 0, 0))
                     self.assertEqual(info.create_system, 3)
@@ -221,7 +247,7 @@ class ReleaseBuildTests(unittest.TestCase):
                 ('mcp-url', plugin / '.mcp.json', 'https://api.struct.ai/mcp', 'https://example.invalid/mcp', 'MCP configuration'),
                 ('dup-key', plugin / 'mcp.json', '"url":', '"url": "x", "url":', 'Duplicate JSON key'),
                 ('version-mismatch', plugin / '.claude-plugin/plugin.json', f'"{fixture_version}"', f'"{other_version}"', 'release version'),
-                ('bad-frontmatter', plugin / 'skills/struct-observability/SKILL.md', 'name: struct-', 'name: other-', 'frontmatter'),
+                ('bad-frontmatter', plugin / 'skills/struct-debug/SKILL.md', 'name: struct-', 'name: other-', 'frontmatter'),
                 ('license', plugin / 'LICENSE', 'MIT License', 'Other License', 'MIT notice'),
                 ('broken-readme-link', root / 'README.md', '[MIT License](LICENSE)', '[Missing](docs/missing.md)', 'Broken relative link'),
             ]:
