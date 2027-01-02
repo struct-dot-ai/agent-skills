@@ -55,12 +55,11 @@ class DistributionTests(unittest.TestCase):
                 (plugin / '.claude-plugin/plugin.json', '"name":', '"hooks": {}, "name":', 'manifest fields'),
                 (plugin / 'skills/struct-setup/SKILL.md', 'name: struct-', 'name: other-', 'frontmatter'),
                 (plugin / 'skills/struct-debug/SKILL.md', 'name: struct-', 'name: other-', 'frontmatter'),
-                (plugin / 'skills/struct-query/SKILL.md', 'name: struct-', 'name: other-', 'frontmatter'),
-                (plugin / 'skills/struct-observability/SKILL.md', 'name: struct-', 'name: other-', 'frontmatter'),
                 (plugin / 'skills/struct-setup/SKILL.md', 'references/sdks.md', 'references/missing.md', 'skill reference'),
                 (plugin / 'skills/struct-setup/SKILL.md', 'references/sdks.md', 'references/../SKILL.md', 'skill reference'),
                 (plugin / 'skills/struct-setup/SKILL.md', 'references/sdks.md', '../references/sdks.md', 'skill reference'),
                 (plugin / 'skills/struct-setup/SKILL.md', '(references/sdks.md)', '(../SKILL.md)', 'skill reference'),
+                (plugin / 'skills/struct-debug/SKILL.md', 'references/query-language.md', 'references/missing.md', 'skill reference'),
                 (plugin / 'LICENSE', 'MIT License', 'Other', 'MIT notice'),
             ]:
                 with self.subTest(path=path):
@@ -69,7 +68,7 @@ class DistributionTests(unittest.TestCase):
                     path.write_text(original.replace(old, new, 1))
                     run(message)
                     path.write_text(original)
-            for skill_name in ['struct-setup', 'struct-debug', 'struct-query', 'struct-observability']:
+            for skill_name in ['struct-setup', 'struct-debug']:
                 skill_file = plugin / f'skills/{skill_name}/SKILL.md'
                 skill_original = skill_file.read_text()
                 desc_line = next(line for line in skill_original.splitlines() if line.startswith('description: '))

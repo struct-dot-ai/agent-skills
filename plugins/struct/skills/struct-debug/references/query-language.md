@@ -1,6 +1,6 @@
 # Struct Query Language and Cloud Usage
 
-Reference for `struct-query`. Load when writing Struct QL query documents or checking Struct Cloud telemetry usage and plans. See the full [Struct QL docs](https://docs.struct.ai/observability/query-language.md) and `struct telemetry guide`.
+Reference for `struct-debug`. Load when writing Struct QL query documents or checking Struct Cloud telemetry usage and plans. See the full [Struct QL docs](https://docs.struct.ai/observability/query-language.md) and `struct telemetry guide`.
 
 ## Document structure
 

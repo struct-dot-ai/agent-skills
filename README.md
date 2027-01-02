@@ -3,9 +3,7 @@
 Struct is a dynamic observability platform. Use your coding agent to set up Struct SDKs, query logs, metrics and traces, investigate live issues, and add runtime telemetry without redeploying. This plugin pairs the Struct Cloud MCP server with task-specific Struct skills:
 
 - **`struct-setup`** — install Struct, configure CLI/MCP and `STRUCT_MODE`, instrument Python, Node.js, or OpenTelemetry apps, and verify data arrives.
-- **`struct-debug`** — investigate live issues and alerts, add or change logs, traces, and metrics at runtime with Observations, and cover merged PRs with monitors.
-- **`struct-query`** — run read-only Struct QL queries over existing logs, traces, and metrics, inspect spans or log records, and review observability health.
-- **`struct-observability`** *(deprecated)* — compatibility pointer kept through `0.6.x` (removal planned for `0.7.0`) that routes to the three skills above.
+- **`struct-debug`** — query existing logs, traces, and metrics, review observability health, investigate live issues and alerts, add or change runtime telemetry with Observations, and cover merged PRs with monitors.
 
 It uses your authorized Struct workspace. Installing the plugin does not install an SDK in your application.
 
@@ -35,15 +33,15 @@ codex plugin add struct@struct-marketplace
 
 ## Cursor and other agents
 
-For Cursor, copy the skill directories from [`plugins/struct/skills`](plugins/struct/skills) (`struct-setup`, `struct-debug`, `struct-query`, and optionally `struct-observability`) into `.cursor/skills/` in your project and [connect Struct MCP](https://docs.struct.ai/mcp/connect). Other Agent Skills clients can use their documented skill directory. The [release downloads](https://github.com/struct-dot-ai/agent-skills/releases) are for agents that accept a portable ZIP.
+For Cursor, copy the skill directories from [`plugins/struct/skills`](plugins/struct/skills) (`struct-setup` and `struct-debug`) into `.cursor/skills/` in your project and [connect Struct MCP](https://docs.struct.ai/mcp/connect). Other Agent Skills clients can use their documented skill directory. The [release downloads](https://github.com/struct-dot-ai/agent-skills/releases) are for agents that accept a portable ZIP.
 
 If you already use Struct MCP or have a custom endpoint, install only the skills and reuse your connection. The bundled server connects to `https://api.struct.ai/mcp`. A CLI login and an MCP sign-in are separate. Choose the intended workspace and start with read access.
 
 ## Try a read-only check
 
-Open a new session and ask the agent to use `struct-query` or `struct-debug`.
+Open a new session and ask the agent to use `struct-debug`.
 
-> Use struct-query to inspect checkout latency in staging over the last 30 minutes, then use struct-debug to suggest one Observation for any missing evidence. Make no changes.
+> Use struct-debug to inspect checkout latency in staging over the last 30 minutes and suggest one Observation for any missing evidence. Make no changes.
 
 Check that the agent can read a known service or monitor. Before adding an Observation, check the deployed SDK, exact target, data sensitivity and expected volume. Saving drafts, running live previews and publishing require write access. A preview installs temporary counters. Keep useful low-cost signals as baselines so the next incident leaves evidence. Reserve expiring overlays for one-off questions. See [Observations](https://docs.struct.ai/observability/observations/overview) and the [setup guide](https://docs.struct.ai/quickstart).
 

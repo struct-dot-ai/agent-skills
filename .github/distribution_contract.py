@@ -15,16 +15,14 @@ MANIFESTS = (
 SKILLS = (
     'struct-setup',
     'struct-debug',
-    'struct-query',
-    'struct-observability',
 )
 SKILL_FILES = frozenset(f'skills/{name}/SKILL.md' for name in SKILLS)
 REFERENCE_FILES = frozenset({
     'skills/struct-setup/references/workspace-and-auth.md',
     'skills/struct-setup/references/sdks.md',
+    'skills/struct-debug/references/query-language.md',
     'skills/struct-debug/references/observations.md',
     'skills/struct-debug/references/monitors-and-friction.md',
-    'skills/struct-query/references/query-language.md',
 })
 BASE_PLUGIN_FILES = frozenset({
     *MANIFESTS,

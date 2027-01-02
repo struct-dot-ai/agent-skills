@@ -20,9 +20,8 @@ OMITTED_README_LINKS = (
     'python/v3/struct-python-check.py',
 )
 PORTABLE_RELEASE_NOTES = (
-    'Install struct@struct-marketplace for dynamic observability with three task-specific skills '
-    '(struct-setup, struct-debug, and struct-query) plus the deprecated struct-observability '
-    'compatibility pointer. Includes Struct Cloud MCP config, plan guidance, and an MIT license.'
+    'Install struct@struct-marketplace for dynamic observability with two task-specific skills '
+    '(struct-setup and struct-debug). Includes Struct Cloud MCP config, plan guidance, and an MIT license.'
 )
 MARKDOWN_LINK_RE = re.compile(r'\[[^\]]+\]\(([^)\s]+)\)')
 

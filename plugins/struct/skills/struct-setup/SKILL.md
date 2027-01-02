@@ -47,4 +47,4 @@ Inspect the language, runtime version, bundler/framework, and any existing OpenT
 3. Verify HTTP traces and Observation readiness separately: check that the target function is guarded/supported, the SDK polls cleanly, and `struct observations verify <scope-id> --since 15m --json` succeeds on an authorized test capture.
 4. Save lasting startup and env changes in deployment templates or IaC, and report anything left unverified (such as a pending workspace claim).
 
-Next steps: use **`struct-debug`** to investigate live issues or add runtime Observations, or **`struct-query`** to query existing logs, traces, and metrics. If you hit confusing docs or setup friction, report it with `feedback_submit` or `struct feedback --dry-run --json` (sanitized, with permission).
+Next steps: use **`struct-debug`** to query existing logs, traces, and metrics, review observability health, investigate live issues, or add runtime Observations. If you hit confusing docs or setup friction, report it with `feedback_submit` or `struct feedback --dry-run --json` (sanitized, with permission).

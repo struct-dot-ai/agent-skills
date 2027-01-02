@@ -101,14 +101,16 @@ class ReleaseBuildTests(unittest.TestCase):
                 self.assertIn('interface', plugin['extensions']['com.openai'])
                 self.assertIn('publication', plugin['extensions']['com.openai'])
                 release_notes = plugin['extensions']['com.openai']['publication']['release_notes']
-                for skill_name in ('struct-setup', 'struct-debug', 'struct-query'):
+                for skill_name in ('struct-setup', 'struct-debug'):
                     self.assertIn(skill_name, release_notes)
                 setup_skill = zf.read('skills/struct-setup/SKILL.md').decode('utf-8')
                 self.assertIn('STRUCT_MODE=cloud', setup_skill)
                 self.assertIn('STRUCT_TOKEN_ORIGIN', setup_skill)
                 self.assertIn('@struct-ai/sdk/start', setup_skill)
-                pointer_skill = zf.read('skills/struct-observability/SKILL.md').decode('utf-8')
-                self.assertIn('0.7.0', pointer_skill)
+                debug_skill = zf.read('skills/struct-debug/SKILL.md').decode('utf-8')
+                self.assertIn('references/query-language.md', debug_skill)
+                self.assertNotIn('skills/struct-query/SKILL.md', zf.namelist())
+                self.assertNotIn('skills/struct-observability/SKILL.md', zf.namelist())
 
             with ZipFile(d1 / marketplace_name) as zf:
                 self.assertEqual(zf.namelist(), expected_marketplace_entries)
@@ -245,7 +247,7 @@ class ReleaseBuildTests(unittest.TestCase):
                 ('mcp-url', plugin / '.mcp.json', 'https://api.struct.ai/mcp', 'https://example.invalid/mcp', 'MCP configuration'),
                 ('dup-key', plugin / 'mcp.json', '"url":', '"url": "x", "url":', 'Duplicate JSON key'),
                 ('version-mismatch', plugin / '.claude-plugin/plugin.json', f'"{fixture_version}"', f'"{other_version}"', 'release version'),
-                ('bad-frontmatter', plugin / 'skills/struct-observability/SKILL.md', 'name: struct-', 'name: other-', 'frontmatter'),
+                ('bad-frontmatter', plugin / 'skills/struct-debug/SKILL.md', 'name: struct-', 'name: other-', 'frontmatter'),
                 ('license', plugin / 'LICENSE', 'MIT License', 'Other License', 'MIT notice'),
                 ('broken-readme-link', root / 'README.md', '[MIT License](LICENSE)', '[Missing](docs/missing.md)', 'Broken relative link'),
             ]:
